@@ -14,6 +14,7 @@ import {
   nextFocusArea,
   normalizeSenderDomain,
   parseSuggestedActionChoice,
+  renderMessageLine,
   resolveChoiceIndex,
   resolveModelSelection,
   resolveBatchSizeInput,
@@ -90,6 +91,26 @@ test("getVisibleWindow reports range metadata for long lists", () => {
   assert.equal(window.endIndex, 12);
   assert.equal(window.safeSelectedIndex, 10);
   assert.equal(window.hasOverflow, true);
+});
+
+test("renderMessageLine reserves room for prefix and separator on narrow widths", () => {
+  const line = renderMessageLine(
+    {
+      uid: 1,
+      folder: "INBOX",
+      subject: "Very long subject line that would normally consume the row",
+      from: '"Sender Name" <person@example.com>',
+      date: "2026-04-06T12:00:00.000Z",
+      flags: [],
+    },
+    0,
+    0,
+    23,
+  );
+
+  assert.equal(line.length <= 23, true);
+  assert.equal(line.includes(" | "), true);
+  assert.equal(line.includes("@"), true);
 });
 
 test("resolveBatchSizeInput validates and clamps values", () => {

@@ -1897,19 +1897,45 @@ function renderFolderLine(
   return clip(`${marker} ${folder.path} (${folder.unseen}/${folder.total})`, width);
 }
 
-function renderMessageLine(
+export function renderMessageLine(
   message: EmailPreview,
   index: number,
   selectedIndex: number,
   width: number,
 ): string {
   const marker = index === selectedIndex ? "›" : " ";
-  const senderWidth = Math.max(12, Math.floor(width * 0.38));
-  const subjectWidth = Math.max(12, width - senderWidth - 3);
-  return clip(
-    `${marker} ${clip(message.subject || "(no subject)", subjectWidth)} | ${clip(message.from, senderWidth)}`,
-    width,
-  );
+  const prefix = `${marker} `;
+  if (width <= prefix.length + 4) {
+    return clip(`${prefix}${message.subject || "(no subject)"}`, width);
+  }
+
+  const separator = " | ";
+  const availableWidth = width - prefix.length - separator.length;
+  const minimumSenderWidth = 8;
+  const minimumSubjectWidth = 8;
+  let senderWidth: number;
+  let subjectWidth: number;
+
+  if (availableWidth >= minimumSubjectWidth + minimumSenderWidth) {
+    senderWidth = Math.max(minimumSenderWidth, Math.floor(availableWidth * 0.38));
+    senderWidth = Math.min(senderWidth, availableWidth - minimumSubjectWidth);
+    subjectWidth = availableWidth - senderWidth;
+  } else {
+    senderWidth = Math.max(4, Math.floor(availableWidth * 0.4));
+    senderWidth = Math.min(senderWidth, availableWidth - 1);
+    subjectWidth = Math.max(1, availableWidth - senderWidth);
+  }
+
+  return `${prefix}${clip(message.subject || "(no subject)", subjectWidth)}${separator}${clip(compactSenderForList(message.from), senderWidth)}`;
+}
+
+function compactSenderForList(from: string): string {
+  const addressMatch = from.match(/<([^>]+)>/);
+  if (addressMatch?.[1]?.trim()) {
+    return addressMatch[1].trim();
+  }
+
+  return from;
 }
 
 function renderHistoryLine(entry: HistoryEntry, width: number): string {
