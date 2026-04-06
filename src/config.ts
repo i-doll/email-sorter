@@ -125,6 +125,7 @@ export function resolveAppPaths(configPathArg?: string): AppPaths {
     configFile,
     secretsFile: path.join(stateDir, "secrets.json"),
     historyFile: path.join(stateDir, "history.jsonl"),
+    learningFile: path.join(stateDir, "learning.json"),
   };
 }
 
@@ -132,6 +133,7 @@ export async function ensureAppPaths(paths: AppPaths): Promise<void> {
   await ensureDirectory(path.dirname(paths.configFile));
   await ensureDirectory(path.dirname(paths.secretsFile));
   await ensureDirectory(path.dirname(paths.historyFile));
+  await ensureDirectory(path.dirname(paths.learningFile));
 }
 
 export async function loadConfig(paths: AppPaths): Promise<AppConfig | null> {

@@ -113,6 +113,7 @@ test("loadConfig upgrades legacy default model ids", async () => {
     configFile,
     secretsFile: path.join(tempDir, "secrets.json"),
     historyFile: path.join(tempDir, "history.jsonl"),
+    learningFile: path.join(tempDir, "learning.json"),
   });
 
   assert.equal(loaded?.profiles[0]?.providers[0]?.model, "gpt-5.4-mini");

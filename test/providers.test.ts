@@ -13,6 +13,7 @@ test("codex oauth sends system prompt as instructions", async () => {
     configFile: path.join(tempDir, "config.json"),
     secretsFile: path.join(tempDir, "secrets.json"),
     historyFile: path.join(tempDir, "history.jsonl"),
+    learningFile: path.join(tempDir, "learning.json"),
   };
   const secrets = new SecretStore(paths);
   await secrets.writeSecret("codex-token", {

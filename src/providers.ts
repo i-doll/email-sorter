@@ -93,7 +93,7 @@ abstract class BaseProvider implements LlmProviderClient {
     user: string;
   } {
     return {
-      system: buildSystemPrompt(input.categories),
+      system: buildSystemPrompt(input.categories, input.learnedPolicies ?? []),
       user: buildUserPrompt(input),
     };
   }

@@ -5,6 +5,7 @@ import type {
   ClassificationResult,
   ClassifierInput,
   EmailContent,
+  LearnedPolicy,
   LlmProviderClient,
   PrivacyMode,
   ProviderSelection,
@@ -19,7 +20,10 @@ const providerClassificationSchema = z.object({
   needsFullBody: z.boolean(),
 });
 
-export function buildSystemPrompt(categories: CategoryDefinition[]): string {
+export function buildSystemPrompt(
+  categories: CategoryDefinition[],
+  learnedPolicies: LearnedPolicy[] = [],
+): string {
   const categoriesText = categories
     .map(
       (category) =>
@@ -29,11 +33,18 @@ export function buildSystemPrompt(categories: CategoryDefinition[]): string {
 
   return sanitizePromptText([
     "You classify email into exactly one category.",
+    "Use learned mailbox behavior as guidance, not as a hard rule.",
     "Return JSON only.",
     "JSON shape:",
     '{"categoryId":"string","confidence":0.0,"reason":"short string","needsFullBody":false}',
     "Only use one of these category ids:",
     categoriesText,
+    ...(learnedPolicies.length > 0
+      ? [
+          "Relevant learned mailbox behavior from prior manual corrections:",
+          ...learnedPolicies.map((policy) => `- ${sanitizePromptText(policy.summary)}`),
+        ]
+      : []),
     "Set needsFullBody=true only when the snippet is insufficient and a fuller body is required.",
   ].join("\n"));
 }
@@ -98,23 +109,26 @@ export async function classifyMessage(
   mode: AppMode,
   privacyMode: PrivacyMode,
   archiveFolder: string,
+  learnedPolicies: LearnedPolicy[] = [],
 ): Promise<ClassificationResult> {
   const initial = await provider.classifyEmail({
     preview: email,
     snippet: email.snippet,
     categories,
+    learnedPolicies,
     privacyMode,
   });
 
   const response =
     initial.needsFullBody && privacyMode === "metadata-first"
       ? await provider.classifyEmail({
-          preview: email,
-          snippet: email.snippet,
-          fullBody: email.text,
-          categories,
-          privacyMode,
-        })
+        preview: email,
+        snippet: email.snippet,
+        fullBody: email.text,
+        categories,
+        learnedPolicies,
+        privacyMode,
+      })
       : initial;
 
   const category =

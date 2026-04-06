@@ -26,6 +26,7 @@ The first launch opens a setup wizard in the terminal UI and stores:
 - config in `~/.config/email-sorter/config.json`
 - secrets in `~/.local/state/email-sorter/secrets.json`
 - history in `~/.local/state/email-sorter/history.jsonl`
+- learning memory in `~/.local/state/email-sorter/learning.json`
 
 During setup, provider and model are selected from in-app lists using arrow keys or `j`/`k`, then `Enter`.
 
@@ -49,3 +50,4 @@ The Codex OAuth picker includes the current subscription-visible choices shown i
 
 - The Codex OAuth path mirrors the current local OAuth pattern used by personal Codex-style tooling. It is intentionally isolated from the standard OpenAI Platform path because upstream behavior may change.
 - Mailbox writes in this version are limited to move/archive operations.
+- Manual batch review edits are stored as learning memory. Future classifications pull the most relevant learned sender, domain, and topic patterns into the system prompt as advisory mailbox behavior.

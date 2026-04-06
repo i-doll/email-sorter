@@ -122,6 +122,37 @@ export interface ProviderClassification {
   needsFullBody: boolean;
 }
 
+export interface LearnedPolicy {
+  kind: "sender-email" | "sender-domain" | "topic";
+  matchValue: string;
+  reviewedCategoryId: string;
+  reviewedCategoryName: string;
+  reviewedAction: SuggestedAction;
+  supportCount: number;
+  relevance: number;
+  summary: string;
+}
+
+export interface LearningEntry {
+  id: string;
+  profileId: string;
+  folder: string;
+  uid: number;
+  subject: string;
+  from: string;
+  snippet: string;
+  senderEmail?: string | undefined;
+  senderDomain?: string | undefined;
+  topicTokens: string[];
+  originalCategoryId?: string | null | undefined;
+  originalCategoryName?: string | null | undefined;
+  originalAction: SuggestedAction;
+  reviewedCategoryId: string;
+  reviewedCategoryName: string;
+  reviewedAction: SuggestedAction;
+  timestamp: string;
+}
+
 export interface ClassificationResult extends ProviderClassification {
   category: CategoryDefinition;
   suggestedAction: SuggestedAction;
@@ -146,6 +177,7 @@ export interface AppPaths {
   configFile: string;
   secretsFile: string;
   historyFile: string;
+  learningFile: string;
 }
 
 export interface ParsedArgs {
@@ -164,6 +196,7 @@ export interface ClassifierInput {
   snippet: string;
   fullBody?: string;
   categories: CategoryDefinition[];
+  learnedPolicies?: LearnedPolicy[] | undefined;
   privacyMode: PrivacyMode;
 }
 

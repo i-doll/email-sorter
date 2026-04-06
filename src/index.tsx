@@ -1,5 +1,6 @@
 import { ensureAppPaths, loadConfig, resolveAppPaths } from "./config.js";
 import { HistoryStore } from "./history.js";
+import { LearningStore } from "./learning.js";
 import { SecretStore } from "./secrets.js";
 import { runTui } from "./tui.js";
 import type { ParsedArgs } from "./types.js";
@@ -26,7 +27,8 @@ async function main(): Promise<void> {
   const config = await loadConfig(paths);
   const secrets = new SecretStore(paths);
   const history = new HistoryStore(paths);
-  await runTui(paths, config, secrets, history);
+  const learning = new LearningStore(paths);
+  await runTui(paths, config, secrets, history, learning);
 }
 
 main().catch((error: unknown) => {

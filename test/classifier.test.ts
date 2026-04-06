@@ -1,11 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildSystemPrompt,
   buildUserPrompt,
   deriveSuggestedAction,
   shouldAutoApply,
 } from "../src/classifier.js";
-import type { ClassificationResult, ClassifierInput } from "../src/types.js";
+import type {
+  ClassificationResult,
+  ClassifierInput,
+  LearnedPolicy,
+} from "../src/types.js";
 
 test("deriveSuggestedAction prefers explicit target folder", () => {
   const action = deriveSuggestedAction(
@@ -90,4 +95,35 @@ test("buildUserPrompt strips control characters from email text", () => {
   assert.equal(prompt.includes("\u0007"), false);
   assert.equal(prompt.includes("\u0008"), false);
   assert.equal(prompt.includes("\u000B"), false);
+});
+
+test("buildSystemPrompt includes learned policy guidance", () => {
+  const learnedPolicies: LearnedPolicy[] = [
+    {
+      kind: "sender-domain",
+      matchValue: "github.com",
+      reviewedCategoryId: "low-priority",
+      reviewedCategoryName: "Low Priority",
+      reviewedAction: { type: "archive", targetFolder: "Archive" },
+      supportCount: 3,
+      relevance: 93,
+      summary:
+        "Manual corrections suggest emails from the github.com domain usually belong to Low Priority and should archive to Archive. Support 3.",
+    },
+  ];
+
+  const prompt = buildSystemPrompt(
+    [
+      {
+        id: "low-priority",
+        name: "Low Priority",
+        description: "safe to archive",
+        archive: true,
+      },
+    ],
+    learnedPolicies,
+  );
+
+  assert.equal(prompt.includes("Relevant learned mailbox behavior"), true);
+  assert.equal(prompt.includes("github.com"), true);
 });

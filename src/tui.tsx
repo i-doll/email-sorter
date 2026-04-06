@@ -18,6 +18,11 @@ import {
 import { HistoryStore } from "./history.js";
 import { ImapMailbox } from "./imap.js";
 import {
+  buildLearningEntry,
+  buildLearningEntryId,
+  LearningStore,
+} from "./learning.js";
+import {
   createOAuthFlow,
   exchangeAuthorizationCode,
   openSystemBrowser,
@@ -36,6 +41,7 @@ import type {
   EmailFolder,
   EmailPreview,
   HistoryEntry,
+  LearnedPolicy,
   ProfileConfig,
   ProviderConfig,
   ProviderType,
@@ -52,6 +58,7 @@ interface TuiProps {
   initialConfig: AppConfig | null;
   secrets: SecretStore;
   history: HistoryStore;
+  learning: LearningStore;
 }
 
 interface SetupAnswers {
@@ -82,6 +89,9 @@ interface BatchClassificationEntry {
   subject: string;
   from: string;
   date: string;
+  snippet: string;
+  originalCategoryId: string | null;
+  originalCategoryName: string | null;
   categoryId: string | null;
   categoryName: string;
   confidence: number;
@@ -170,6 +180,7 @@ export async function runTui(
   initialConfig: AppConfig | null,
   secrets: SecretStore,
   history: HistoryStore,
+  learning: LearningStore,
 ): Promise<void> {
   const instance = render(
     <EmailSorterApp
@@ -177,6 +188,7 @@ export async function runTui(
       initialConfig={initialConfig}
       secrets={secrets}
       history={history}
+      learning={learning}
     />,
     {
       exitOnCtrlC: true,
@@ -192,6 +204,7 @@ function EmailSorterApp({
   initialConfig,
   secrets,
   history,
+  learning,
 }: TuiProps): React.JSX.Element {
   const { exit } = useApp();
   const [config, setConfig] = useState<AppConfig | null>(initialConfig);
@@ -218,6 +231,7 @@ function EmailSorterApp({
       paths={paths}
       history={history}
       secrets={secrets}
+      learning={learning}
       onConfigChange={setConfig}
       onFatalError={setFatalError}
     />
@@ -477,6 +491,7 @@ function Dashboard({
   config,
   paths,
   history,
+  learning,
   secrets,
   onConfigChange,
   onFatalError,
@@ -484,6 +499,7 @@ function Dashboard({
   config: AppConfig;
   paths: AppPaths;
   history: HistoryStore;
+  learning: LearningStore;
   secrets: SecretStore;
   onConfigChange: (config: AppConfig) => void;
   onFatalError: (message: string) => void;
@@ -871,6 +887,10 @@ function Dashboard({
       const categories = resolveCategories(profile);
       const providerConfig = resolveProvider(profile);
       const provider = createProviderClient(providerConfig, secrets);
+      const learnedPolicies = await learning.findRelevantPolicies(
+        profile.id,
+        selectedMessage,
+      );
       const result = await classifyMessage(
         provider,
         selectedMessage,
@@ -883,6 +903,7 @@ function Dashboard({
         mode,
         profile.privacyMode,
         profile.imap.archiveFolder,
+        learnedPolicies,
       );
       setClassification(result);
       await history.append({
@@ -970,6 +991,10 @@ function Dashboard({
         );
         try {
           const fullMessage = await mailbox.getMessage(preview.folder, preview.uid);
+          const learnedPolicies = await learning.findRelevantPolicies(
+            profile.id,
+            fullMessage,
+          );
           const result = await classifyMessage(
             provider,
             fullMessage,
@@ -982,6 +1007,7 @@ function Dashboard({
             mode,
             profile.privacyMode,
             profile.imap.archiveFolder,
+            learnedPolicies,
           );
           nextResults.push({
             uid: fullMessage.uid,
@@ -989,6 +1015,9 @@ function Dashboard({
             subject: fullMessage.subject,
             from: fullMessage.from,
             date: fullMessage.date,
+            snippet: fullMessage.snippet,
+            originalCategoryId: result.category.id,
+            originalCategoryName: result.category.name,
             categoryId: result.category.id,
             categoryName: result.category.name,
             confidence: result.confidence,
@@ -1006,6 +1035,9 @@ function Dashboard({
             subject: preview.subject,
             from: preview.from,
             date: preview.date,
+            snippet: "",
+            originalCategoryId: null,
+            originalCategoryName: null,
             categoryId: null,
             categoryName: "Unreviewed",
             confidence: 0,
@@ -1305,7 +1337,7 @@ function Dashboard({
             setBatchReviewOpen(false);
             setStatus("Batch review closed");
           }}
-          onSave={(nextCategoryId, nextAction) => {
+          onSave={async (nextCategoryId, nextAction) => {
             const category = categories.find((candidate) => candidate.id === nextCategoryId);
             if (!category) {
               setStatus("Selected category is invalid");
@@ -1313,6 +1345,16 @@ function Dashboard({
               return;
             }
 
+            const selectedEntry = batchResults[batchResultIndex];
+            if (!selectedEntry) {
+              setBatchReviewOpen(false);
+              setStatus("No batch result is selected");
+              return;
+            }
+
+            const changedFromOriginal =
+              selectedEntry.originalCategoryId !== category.id ||
+              !isSameAction(selectedEntry.suggestedAction, nextAction);
             setBatchResults((previous) =>
               previous.map((candidate, index) => {
                 if (index !== batchResultIndex) {
@@ -1320,8 +1362,8 @@ function Dashboard({
                 }
 
                 const edited =
-                  candidate.categoryId !== category.id ||
-                  !isSameAction(candidate.reviewedAction, nextAction);
+                  candidate.originalCategoryId !== category.id ||
+                  !isSameAction(candidate.suggestedAction, nextAction);
                 const nextEntry: BatchClassificationEntry = {
                   ...candidate,
                   categoryId: category.id,
@@ -1339,8 +1381,34 @@ function Dashboard({
                 return nextEntry;
               }),
             );
+            if (changedFromOriginal) {
+              await learning.upsert(
+                buildLearningEntry({
+                  profileId: profile.id,
+                  folder: selectedEntry.folder,
+                  uid: selectedEntry.uid,
+                  subject: selectedEntry.subject,
+                  from: selectedEntry.from,
+                  snippet: selectedEntry.snippet,
+                  originalCategoryId: selectedEntry.originalCategoryId,
+                  originalCategoryName: selectedEntry.originalCategoryName,
+                  originalAction: selectedEntry.suggestedAction,
+                  reviewedCategoryId: category.id,
+                  reviewedCategoryName: category.name,
+                  reviewedAction: nextAction,
+                }),
+              );
+            } else {
+              await learning.remove(
+                buildLearningEntryId(profile.id, selectedEntry.folder, selectedEntry.uid),
+              );
+            }
             setBatchReviewOpen(false);
-            setStatus("Batch review updated");
+            setStatus(
+              changedFromOriginal
+                ? "Batch review updated and added to learning memory"
+                : "Batch review updated",
+            );
           }}
         />
       ) : null}
@@ -1749,7 +1817,7 @@ function BatchReviewEditor({
   onCategoryChange: (categoryId: string) => void;
   onActionValueChange: (value: string) => void;
   onCancel: () => void;
-  onSave: (categoryId: string, action: SuggestedAction) => void;
+  onSave: (categoryId: string, action: SuggestedAction) => Promise<void> | void;
 }): React.JSX.Element {
   const categoryChoices = categories.map((category) => ({
     value: category.id,
@@ -1818,7 +1886,7 @@ function BatchReviewEditor({
         return;
       }
 
-      onSave(currentCategoryId, parseSuggestedActionChoice(choice.value));
+      void onSave(currentCategoryId, parseSuggestedActionChoice(choice.value));
     }
   });
 
