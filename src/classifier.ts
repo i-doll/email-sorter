@@ -1,0 +1,133 @@
+import { z } from "zod";
+import type {
+  AppMode,
+  CategoryDefinition,
+  ClassificationResult,
+  ClassifierInput,
+  EmailContent,
+  LlmProviderClient,
+  PrivacyMode,
+  ProviderSelection,
+  SuggestedAction,
+} from "./types.js";
+import { clip, extractJsonBlock } from "./utils.js";
+
+const providerClassificationSchema = z.object({
+  categoryId: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+  reason: z.string().min(1),
+  needsFullBody: z.boolean(),
+});
+
+export function buildSystemPrompt(categories: CategoryDefinition[]): string {
+  const categoriesText = categories
+    .map(
+      (category) =>
+        `- ${category.id}: ${category.name}. ${category.description}`,
+    )
+    .join("\n");
+
+  return [
+    "You classify email into exactly one category.",
+    "Return JSON only.",
+    "JSON shape:",
+    '{"categoryId":"string","confidence":0.0,"reason":"short string","needsFullBody":false}',
+    "Only use one of these category ids:",
+    categoriesText,
+    "Set needsFullBody=true only when the snippet is insufficient and a fuller body is required.",
+  ].join("\n");
+}
+
+export function buildUserPrompt(input: ClassifierInput): string {
+  const body = input.fullBody ? clip(input.fullBody, 6000) : "(not provided)";
+  return [
+    `Subject: ${input.preview.subject || "(no subject)"}`,
+    `From: ${input.preview.from || "(unknown sender)"}`,
+    `Date: ${input.preview.date || "(unknown date)"}`,
+    `Snippet: ${clip(input.snippet || "(empty)", 1200)}`,
+    `Full body available: ${input.fullBody ? "yes" : "no"}`,
+    `Full body: ${body}`,
+    `Privacy mode: ${input.privacyMode}`,
+  ].join("\n");
+}
+
+export function parseProviderJson(rawText: string): z.infer<
+  typeof providerClassificationSchema
+> {
+  const jsonBlock = extractJsonBlock(rawText);
+  if (!jsonBlock) {
+    throw new Error(`Provider did not return JSON: ${rawText}`);
+  }
+
+  return providerClassificationSchema.parse(JSON.parse(jsonBlock) as unknown);
+}
+
+export function deriveSuggestedAction(
+  category: CategoryDefinition,
+  archiveFolder: string,
+): SuggestedAction {
+  if (category.targetFolder) {
+    return { type: "move", targetFolder: category.targetFolder };
+  }
+
+  if (category.archive) {
+    return { type: "archive", targetFolder: archiveFolder };
+  }
+
+  return { type: "none" };
+}
+
+export function shouldAutoApply(
+  mode: AppMode,
+  result: ClassificationResult,
+): boolean {
+  return (
+    mode === "auto-apply-safe-actions" &&
+    result.suggestedAction.type !== "none" &&
+    result.confidence >= 0.88
+  );
+}
+
+export async function classifyMessage(
+  provider: LlmProviderClient,
+  email: EmailContent,
+  categories: CategoryDefinition[],
+  providerSelection: ProviderSelection,
+  mode: AppMode,
+  privacyMode: PrivacyMode,
+  archiveFolder: string,
+): Promise<ClassificationResult> {
+  const initial = await provider.classifyEmail({
+    preview: email,
+    snippet: email.snippet,
+    categories,
+    privacyMode,
+  });
+
+  const response =
+    initial.needsFullBody && privacyMode === "metadata-first"
+      ? await provider.classifyEmail({
+          preview: email,
+          snippet: email.snippet,
+          fullBody: email.text,
+          categories,
+          privacyMode,
+        })
+      : initial;
+
+  const category =
+    categories.find((candidate) => candidate.id === response.categoryId) ??
+    categories[0];
+
+  if (!category) {
+    throw new Error("At least one category must be configured");
+  }
+
+  return {
+    ...response,
+    category,
+    suggestedAction: deriveSuggestedAction(category, archiveFolder),
+    provider: providerSelection,
+    mode,
+  };
+}
