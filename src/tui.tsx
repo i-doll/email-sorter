@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, render, Text, useApp, useInput } from "ink";
+import { Box, render, Text, useApp, useInput, useStdout } from "ink";
 import TextInput from "ink-text-input";
 import {
   createDefaultConfig,
@@ -41,7 +41,6 @@ import type {
   EmailFolder,
   EmailPreview,
   HistoryEntry,
-  LearnedPolicy,
   ProfileConfig,
   ProviderConfig,
   ProviderType,
@@ -102,6 +101,14 @@ interface BatchClassificationEntry {
   status: "pending" | "applied" | "apply-failed";
   statusMessage?: string;
   classificationError?: string;
+}
+
+interface BatchTableColumnWidths {
+  marker: number;
+  sender: number;
+  category: number;
+  action: number;
+  subject: number;
 }
 
 interface SetupStep {
@@ -505,6 +512,7 @@ function Dashboard({
   onFatalError: (message: string) => void;
 }): React.JSX.Element {
   const { exit } = useApp();
+  const { stdout } = useStdout();
   const profile = resolveActiveProfile(config);
   const [mode, setMode] = useState<AppMode>(profile.defaultMode);
   const [focus, setFocus] = useState<FocusArea>("folders");
@@ -1241,6 +1249,8 @@ function Dashboard({
   };
 
   const selectedBatchResult = batchResults[batchResultIndex] ?? null;
+  const batchPaneContentWidth = estimatePaneContentWidth(stdout.columns ?? 120, 1);
+  const detailPaneContentWidth = estimatePaneContentWidth(stdout.columns ?? 120, 0.4, 2);
   const footerText = confirmApply
     ? "Confirm apply: y yes | n cancel"
     : batchRunning || batchApplying
@@ -1260,15 +1270,22 @@ function Dashboard({
       </Text>
       <Box marginTop={1} gap={1}>
         <Pane title={`Folders ${focus === "folders" ? "•" : ""}`} width="24%">
-          {renderFolderLines(folders, folderIndex)}
+          <TextLineList lines={renderFolderLines(folders, folderIndex)} />
         </Pane>
         <Pane title={`Messages ${focus === "messages" ? "•" : ""}`} width="36%">
-          {renderMessageLines(messages, messageIndex)}
+          <TextLineList lines={renderMessageLines(messages, messageIndex)} />
         </Pane>
         <Pane title="Detail" width="40%">
           {focus === "batch" && selectedBatchResult
-            ? renderBatchDetailLines(selectedBatchResult)
-            : renderDetailLines(selectedMessage, classification)}
+            ? <BatchResultDetailView
+                result={selectedBatchResult}
+                contentWidth={detailPaneContentWidth}
+              />
+            : <MessageDetailView
+                message={selectedMessage}
+                classification={classification}
+                contentWidth={detailPaneContentWidth}
+              />}
         </Pane>
       </Box>
       <Box marginTop={1}>
@@ -1281,8 +1298,12 @@ function Dashboard({
           width="100%"
         >
           {batchResults.length > 0
-            ? renderBatchResultLines(batchResults, batchResultIndex)
-            : renderHistoryLines(historyEntries)}
+            ? <BatchResultsTable
+                results={batchResults}
+                selectedIndex={batchResultIndex}
+                contentWidth={batchPaneContentWidth}
+              />
+            : <TextLineList lines={renderHistoryLines(historyEntries)} />}
         </Pane>
       </Box>
       <Box marginTop={1} flexDirection="column">
@@ -1746,18 +1767,26 @@ function Pane({
   children,
 }: {
   title: string;
-  width: string;
-  children: string[];
+  width: string | number;
+  children: React.ReactNode;
 }): React.JSX.Element {
   return (
     <Box borderStyle="round" flexDirection="column" width={width} paddingX={1}>
       <Text bold>{title}</Text>
-      {children.length === 0 ? (
-        <Text dimColor>(empty)</Text>
-      ) : (
-        children.map((line, index) => <Text key={`${title}-${index}`}>{line}</Text>)
-      )}
+      {children}
     </Box>
+  );
+}
+
+function TextLineList({ lines }: { lines: string[] }): React.JSX.Element {
+  return lines.length === 0 ? (
+    <Text dimColor>(empty)</Text>
+  ) : (
+    <>
+      {lines.map((line, index) => (
+        <Text key={`line-${index}`}>{line}</Text>
+      ))}
+    </>
   );
 }
 
@@ -1930,55 +1959,298 @@ function renderMessageLines(
   });
 }
 
-function renderDetailLines(
-  message: EmailContent | null,
-  classification: ClassificationResult | null,
-): string[] {
+function MessageDetailView({
+  message,
+  classification,
+  contentWidth,
+}: {
+  message: EmailContent | null;
+  classification: ClassificationResult | null;
+  contentWidth: number;
+}): React.JSX.Element {
   if (!message) {
-    return ["No message selected"];
+    return <Text dimColor>No message selected</Text>;
   }
 
-  const lines = [
-    message.subject,
-    message.from,
-    new Date(message.date).toLocaleString(),
-    "",
-    "Snippet:",
-    clip(message.snippet || "(empty)", 220),
-  ];
-
-  if (classification) {
-    lines.push(
-      "",
-      "Classification:",
-      `Category: ${classification.category.name}`,
-      `Confidence: ${classification.confidence.toFixed(2)}`,
-      `Reason: ${clip(classification.reason, 200)}`,
-      `Action: ${describeAction(classification)}`,
-    );
-  } else {
-    lines.push("", "Classification:", "Press c to classify.");
-  }
-
-  return lines;
+  return (
+    <Box flexDirection="column">
+      <Text bold>{clip(message.subject || "(no subject)", contentWidth)}</Text>
+      <DetailField label="Sender">
+        <SenderValue from={message.from} width={contentWidth - 8} />
+      </DetailField>
+      <DetailField label="Date">
+        <Text dimColor>{new Date(message.date).toLocaleString()}</Text>
+      </DetailField>
+      <Spacer />
+      <DetailField label="Snippet" multiline>
+        <Text>{clip(message.snippet || "(empty)", Math.max(160, contentWidth * 3))}</Text>
+      </DetailField>
+      <Spacer />
+      {classification ? (
+        <>
+          <DetailField label="Category">
+            <CategoryValue
+              categoryId={classification.category.id}
+              categoryName={classification.category.name}
+            />
+          </DetailField>
+          <DetailField label="Confidence">
+            <Text color={getConfidenceColor(classification.confidence)}>
+              {classification.confidence.toFixed(2)}
+            </Text>
+          </DetailField>
+          <DetailField label="Action">
+            <ActionValue action={classification.suggestedAction} />
+          </DetailField>
+          <DetailField label="Reason" multiline>
+            <Text>{clip(classification.reason, Math.max(160, contentWidth * 3))}</Text>
+          </DetailField>
+        </>
+      ) : (
+        <DetailField label="Classification">
+          <Text color="yellow">Press c to classify.</Text>
+        </DetailField>
+      )}
+    </Box>
+  );
 }
 
-function renderBatchDetailLines(result: BatchClassificationEntry): string[] {
-  return [
-    result.subject,
-    result.from,
-    new Date(result.date).toLocaleString(),
-    "",
-    `Category: ${result.categoryName}`,
-    `Confidence: ${result.confidence.toFixed(2)}`,
-    `Suggested: ${describeSuggestedAction(result.suggestedAction)}`,
-    `Reviewed: ${describeSuggestedAction(result.reviewedAction)}`,
-    `Status: ${describeBatchStatus(result)}`,
-    "",
-    "Reason:",
-    clip(result.reason, 220),
-    ...(result.statusMessage ? ["", `Status message: ${clip(result.statusMessage, 220)}`] : []),
-  ];
+function BatchResultDetailView({
+  result,
+  contentWidth,
+}: {
+  result: BatchClassificationEntry;
+  contentWidth: number;
+}): React.JSX.Element {
+  return (
+    <Box flexDirection="column">
+      <Text bold>{clip(result.subject || "(no subject)", contentWidth)}</Text>
+      <DetailField label="Sender">
+        <SenderValue from={result.from} width={contentWidth - 8} />
+      </DetailField>
+      <DetailField label="Date">
+        <Text dimColor>{new Date(result.date).toLocaleString()}</Text>
+      </DetailField>
+      <Spacer />
+      <DetailField label="Category">
+        <CategoryValue
+          categoryId={result.categoryId}
+          categoryName={result.categoryName}
+        />
+      </DetailField>
+      <DetailField label="Confidence">
+        <Text color={getConfidenceColor(result.confidence)}>
+          {result.confidence.toFixed(2)}
+        </Text>
+      </DetailField>
+      <DetailField label="Suggested">
+        <ActionValue action={result.suggestedAction} />
+      </DetailField>
+      <DetailField label="Reviewed">
+        <ActionValue action={result.reviewedAction} />
+      </DetailField>
+      <DetailField label="Status">
+        <Text color={getBatchStatusColor(result)}>{describeBatchStatus(result)}</Text>
+      </DetailField>
+      <Spacer />
+      <DetailField label="Reason" multiline>
+        <Text>{clip(result.reason, Math.max(160, contentWidth * 3))}</Text>
+      </DetailField>
+      {result.statusMessage ? (
+        <>
+          <Spacer />
+          <DetailField label="Status Msg" multiline>
+            <Text color={getBatchStatusColor(result)}>
+              {clip(result.statusMessage, Math.max(160, contentWidth * 3))}
+            </Text>
+          </DetailField>
+        </>
+      ) : null}
+    </Box>
+  );
+}
+
+function BatchResultsTable({
+  results,
+  selectedIndex,
+  contentWidth,
+}: {
+  results: BatchClassificationEntry[];
+  selectedIndex: number;
+  contentWidth: number;
+}): React.JSX.Element {
+  const columnWidths = getBatchTableColumnWidths(contentWidth);
+  const visibleResults = renderBatchResultLines(results, selectedIndex);
+
+  return (
+    <Box flexDirection="column">
+      <BatchResultsHeader columnWidths={columnWidths} />
+      {visibleResults.length === 0 ? (
+        <Text dimColor>(empty)</Text>
+      ) : (
+        visibleResults.map(({ item, index }) => (
+          <BatchResultRow
+            key={`${item.folder}-${item.uid}`}
+            entry={item}
+            isSelected={index === selectedIndex}
+            columnWidths={columnWidths}
+          />
+        ))
+      )}
+    </Box>
+  );
+}
+
+function BatchResultsHeader({
+  columnWidths,
+}: {
+  columnWidths: BatchTableColumnWidths;
+}): React.JSX.Element {
+  return (
+    <Box width="100%">
+      <TableHeaderCell width={columnWidths.marker}>Sel</TableHeaderCell>
+      <TableHeaderCell width={columnWidths.subject}>Subject</TableHeaderCell>
+      <TableHeaderCell width={columnWidths.sender}>Sender</TableHeaderCell>
+      <TableHeaderCell width={columnWidths.category}>Category</TableHeaderCell>
+      <TableHeaderCell width={columnWidths.action}>Action</TableHeaderCell>
+    </Box>
+  );
+}
+
+function BatchResultRow({
+  entry,
+  isSelected,
+  columnWidths,
+}: {
+  entry: BatchClassificationEntry;
+  isSelected: boolean;
+  columnWidths: BatchTableColumnWidths;
+}): React.JSX.Element {
+  const markerColor = isSelected ? "cyan" : getBatchStatusColor(entry);
+
+  return (
+    <Box width="100%">
+      <TableCell width={columnWidths.marker}>
+        <Text color={markerColor} bold={isSelected}>
+          {clip(`${isSelected ? "›" : " "} ${batchStatusPrefix(entry)}`, columnWidths.marker)}
+        </Text>
+      </TableCell>
+      <TableCell width={columnWidths.subject}>
+        <Text bold={isSelected}>{clip(entry.subject || "(no subject)", columnWidths.subject)}</Text>
+      </TableCell>
+      <TableCell width={columnWidths.sender}>
+        <SenderValue from={entry.from} width={columnWidths.sender} />
+      </TableCell>
+      <TableCell width={columnWidths.category}>
+        <CategoryValue
+          categoryId={entry.categoryId}
+          categoryName={clip(entry.categoryName, columnWidths.category)}
+        />
+      </TableCell>
+      <TableCell width={columnWidths.action}>
+        <ActionValue action={entry.reviewedAction} width={columnWidths.action} />
+      </TableCell>
+    </Box>
+  );
+}
+
+function TableHeaderCell({
+  width,
+  children,
+}: {
+  width: number;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <Box width={width}>
+      <Text dimColor bold>
+        {children}
+      </Text>
+    </Box>
+  );
+}
+
+function TableCell({
+  width,
+  children,
+}: {
+  width: number;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return <Box width={width}>{children}</Box>;
+}
+
+function DetailField({
+  label,
+  children,
+  multiline = false,
+}: {
+  label: string;
+  children: React.ReactNode;
+  multiline?: boolean;
+}): React.JSX.Element {
+  if (multiline) {
+    return (
+      <Box flexDirection="column">
+        <Text color="cyan" bold>
+          {label}
+        </Text>
+        {children}
+      </Box>
+    );
+  }
+
+  return (
+    <Text>
+      <Text color="cyan" bold>
+        {`${label}: `}
+      </Text>
+      {children}
+    </Text>
+  );
+}
+
+function Spacer(): React.JSX.Element {
+  return <Text> </Text>;
+}
+
+function SenderValue({
+  from,
+  width,
+}: {
+  from: string;
+  width: number;
+}): React.JSX.Element {
+  return <Text color={getSenderColor(from)}>{clip(from || "(unknown sender)", width)}</Text>;
+}
+
+function CategoryValue({
+  categoryId,
+  categoryName,
+}: {
+  categoryId: string | null;
+  categoryName: string;
+}): React.JSX.Element {
+  return (
+    <Text color={getCategoryColor(categoryId, categoryName)}>
+      {categoryName || "Unreviewed"}
+    </Text>
+  );
+}
+
+function ActionValue({
+  action,
+  width,
+}: {
+  action: SuggestedAction;
+  width?: number | undefined;
+}): React.JSX.Element {
+  const value = describeSuggestedAction(action);
+  return (
+    <Text color={getActionColor(action)}>
+      {width ? clip(value, width) : value}
+    </Text>
+  );
 }
 
 function renderHistoryLines(historyEntries: HistoryEntry[]): string[] {
@@ -1994,15 +2266,95 @@ function renderHistoryLines(historyEntries: HistoryEntry[]): string[] {
 function renderBatchResultLines(
   results: BatchClassificationEntry[],
   selectedIndex: number,
-): string[] {
-  return getVisibleItems(results, selectedIndex, 10).map(({ item, index }) => {
-    const marker = index === selectedIndex ? "›" : " ";
-    return `${marker} ${batchStatusPrefix(item)} ${clip(item.subject, 24)} | ${clip(item.from, 20)} | ${clip(describeSuggestedAction(item.reviewedAction), 26)}`;
-  });
+): Array<{ item: BatchClassificationEntry; index: number }> {
+  return getVisibleItems(results, selectedIndex, 10);
 }
 
-function describeAction(result: ClassificationResult): string {
-  return describeSuggestedAction(result.suggestedAction);
+export function estimatePaneContentWidth(
+  totalWidth: number,
+  widthFraction: number,
+  gapColumns = 0,
+): number {
+  const rootPadding = 2;
+  const paneChrome = 4;
+  const available = Math.max(24, totalWidth - rootPadding - gapColumns);
+  return Math.max(20, Math.floor(available * widthFraction) - paneChrome);
+}
+
+export function getBatchTableColumnWidths(totalWidth: number): BatchTableColumnWidths {
+  const safeWidth = Math.max(64, totalWidth);
+  const marker = 6;
+  const sender = Math.min(32, Math.max(20, Math.floor(safeWidth * 0.24)));
+  const category = Math.min(18, Math.max(12, Math.floor(safeWidth * 0.15)));
+  const action = Math.min(28, Math.max(18, Math.floor(safeWidth * 0.25)));
+  const subject = Math.max(18, safeWidth - marker - sender - category - action);
+
+  return {
+    marker,
+    sender,
+    category,
+    action,
+    subject,
+  };
+}
+
+export function normalizeSenderDomain(from: string): string | null {
+  const match = from.match(/<([^>]+)>/) ?? from.match(/([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i);
+  const email = match?.[1]?.trim().toLowerCase();
+  if (!email || !email.includes("@")) {
+    return null;
+  }
+
+  const domain = email.split("@")[1]?.trim().toLowerCase();
+  return domain || null;
+}
+
+export function getStableAccentColor(seed: string | null | undefined): string {
+  const palette = ["cyan", "green", "magenta", "yellow", "blue", "red"];
+  if (!seed) {
+    return "white";
+  }
+
+  let hash = 0;
+  for (const char of seed) {
+    hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  }
+
+  return palette[hash % palette.length] ?? "white";
+}
+
+export function getSenderColor(from: string): string {
+  return getStableAccentColor(normalizeSenderDomain(from));
+}
+
+export function getCategoryColor(
+  categoryId: string | null,
+  categoryName: string,
+): string {
+  return getStableAccentColor(categoryId ?? categoryName);
+}
+
+export function getActionColor(action: SuggestedAction): string {
+  switch (action.type) {
+    case "move":
+      return "cyan";
+    case "archive":
+      return "yellow";
+    default:
+      return "gray";
+  }
+}
+
+export function getConfidenceColor(confidence: number): string {
+  if (confidence >= 0.88) {
+    return "green";
+  }
+
+  if (confidence >= 0.65) {
+    return "yellow";
+  }
+
+  return "red";
 }
 
 function describeSuggestedAction(action: SuggestedAction): string {
@@ -2030,6 +2382,26 @@ function describeBatchStatus(entry: BatchClassificationEntry): string {
   }
 
   return entry.edited ? "review updated" : "pending";
+}
+
+export function getBatchStatusColor(entry: {
+  status: BatchClassificationEntry["status"];
+  edited: boolean;
+  classificationError?: string;
+}): string {
+  if (entry.status === "applied") {
+    return "green";
+  }
+
+  if (entry.status === "apply-failed") {
+    return "red";
+  }
+
+  if (entry.classificationError) {
+    return entry.edited ? "magenta" : "red";
+  }
+
+  return entry.edited ? "magenta" : "white";
 }
 
 function batchStatusPrefix(entry: BatchClassificationEntry): string {

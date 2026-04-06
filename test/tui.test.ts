@@ -2,14 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildBatchActionChoices,
+  estimatePaneContentWidth,
+  getBatchStatusColor,
+  getBatchTableColumnWidths,
   getVisibleItems,
   isPaneSwitchKey,
   nextFocusArea,
+  normalizeSenderDomain,
   parseSuggestedActionChoice,
   resolveChoiceIndex,
   resolveModelSelection,
   resolveBatchSizeInput,
   serializeSuggestedAction,
+  getStableAccentColor,
   upsertActiveProvider,
 } from "../src/tui.js";
 import type { ProfileConfig } from "../src/types.js";
@@ -112,6 +117,53 @@ test("resolveChoiceIndex matches by value and falls back to zero", () => {
   ];
   assert.equal(resolveChoiceIndex(choices, "newsletter"), 1);
   assert.equal(resolveChoiceIndex(choices, "missing"), 0);
+});
+
+test("normalizeSenderDomain extracts domains from sender strings", () => {
+  assert.equal(
+    normalizeSenderDomain('"Steam Support" <noreply@steampowered.com>'),
+    "steampowered.com",
+  );
+  assert.equal(normalizeSenderDomain("alerts@github.com"), "github.com");
+  assert.equal(normalizeSenderDomain("No sender"), null);
+});
+
+test("getStableAccentColor is deterministic for the same seed", () => {
+  assert.equal(getStableAccentColor("github.com"), getStableAccentColor("github.com"));
+  assert.notEqual(getStableAccentColor(null), "");
+});
+
+test("getBatchTableColumnWidths allocates the full table width", () => {
+  const widths = getBatchTableColumnWidths(100);
+  assert.equal(
+    widths.marker + widths.subject + widths.sender + widths.category + widths.action,
+    100,
+  );
+  assert.equal(widths.subject >= 18, true);
+});
+
+test("estimatePaneContentWidth leaves room for chrome", () => {
+  assert.equal(estimatePaneContentWidth(120, 1), 114);
+  assert.equal(estimatePaneContentWidth(120, 0.4, 2), 42);
+});
+
+test("getBatchStatusColor reflects apply and error states", () => {
+  assert.equal(
+    getBatchStatusColor({ status: "applied", edited: false }),
+    "green",
+  );
+  assert.equal(
+    getBatchStatusColor({ status: "apply-failed", edited: false }),
+    "red",
+  );
+  assert.equal(
+    getBatchStatusColor({
+      status: "pending",
+      edited: true,
+      classificationError: "bad request",
+    }),
+    "magenta",
+  );
 });
 
 test("upsertActiveProvider replaces the active provider config", () => {
