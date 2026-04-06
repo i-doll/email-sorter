@@ -5,6 +5,7 @@ import {
   estimatePaneContentWidth,
   getBatchStatusColor,
   getBatchTableColumnWidths,
+  getClassificationColor,
   getVisibleItems,
   isPaneSwitchKey,
   nextFocusArea,
@@ -163,6 +164,20 @@ test("getBatchStatusColor reflects apply and error states", () => {
       classificationError: "bad request",
     }),
     "magenta",
+  );
+});
+
+test("getClassificationColor prefers category tone when present", () => {
+  const categoryColor = getClassificationColor(
+    "receipts",
+    "Receipts",
+    { type: "move", targetFolder: "Receipts" },
+  );
+
+  assert.equal(categoryColor, getStableAccentColor("receipts"));
+  assert.equal(
+    getClassificationColor(null, "", { type: "archive", targetFolder: "Archive" }),
+    "yellow",
   );
 });
 

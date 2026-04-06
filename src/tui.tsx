@@ -1972,6 +1972,14 @@ function MessageDetailView({
     return <Text dimColor>No message selected</Text>;
   }
 
+  const classificationColor = classification
+    ? getClassificationColor(
+        classification.category.id,
+        classification.category.name,
+        classification.suggestedAction,
+      )
+    : undefined;
+
   return (
     <Box flexDirection="column">
       <Text bold>{clip(message.subject || "(no subject)", contentWidth)}</Text>
@@ -2000,7 +2008,10 @@ function MessageDetailView({
             </Text>
           </DetailField>
           <DetailField label="Action">
-            <ActionValue action={classification.suggestedAction} />
+            <ActionValue
+              action={classification.suggestedAction}
+              color={classificationColor}
+            />
           </DetailField>
           <DetailField label="Reason" multiline>
             <Text>{clip(classification.reason, Math.max(160, contentWidth * 3))}</Text>
@@ -2022,6 +2033,12 @@ function BatchResultDetailView({
   result: BatchClassificationEntry;
   contentWidth: number;
 }): React.JSX.Element {
+  const classificationColor = getClassificationColor(
+    result.categoryId,
+    result.categoryName,
+    result.reviewedAction,
+  );
+
   return (
     <Box flexDirection="column">
       <Text bold>{clip(result.subject || "(no subject)", contentWidth)}</Text>
@@ -2044,10 +2061,10 @@ function BatchResultDetailView({
         </Text>
       </DetailField>
       <DetailField label="Suggested">
-        <ActionValue action={result.suggestedAction} />
+        <ActionValue action={result.suggestedAction} color={classificationColor} />
       </DetailField>
       <DetailField label="Reviewed">
-        <ActionValue action={result.reviewedAction} />
+        <ActionValue action={result.reviewedAction} color={classificationColor} />
       </DetailField>
       <DetailField label="Status">
         <Text color={getBatchStatusColor(result)}>{describeBatchStatus(result)}</Text>
@@ -2127,6 +2144,11 @@ function BatchResultRow({
   columnWidths: BatchTableColumnWidths;
 }): React.JSX.Element {
   const markerColor = isSelected ? "cyan" : getBatchStatusColor(entry);
+  const classificationColor = getClassificationColor(
+    entry.categoryId,
+    entry.categoryName,
+    entry.reviewedAction,
+  );
 
   return (
     <Box width="100%">
@@ -2148,7 +2170,11 @@ function BatchResultRow({
         />
       </TableCell>
       <TableCell width={columnWidths.action}>
-        <ActionValue action={entry.reviewedAction} width={columnWidths.action} />
+        <ActionValue
+          action={entry.reviewedAction}
+          color={classificationColor}
+          width={columnWidths.action}
+        />
       </TableCell>
     </Box>
   );
@@ -2240,14 +2266,16 @@ function CategoryValue({
 
 function ActionValue({
   action,
+  color,
   width,
 }: {
   action: SuggestedAction;
+  color?: string | undefined;
   width?: number | undefined;
 }): React.JSX.Element {
   const value = describeSuggestedAction(action);
   return (
-    <Text color={getActionColor(action)}>
+    <Text color={color ?? getActionColor(action)}>
       {width ? clip(value, width) : value}
     </Text>
   );
@@ -2332,6 +2360,18 @@ export function getCategoryColor(
   categoryName: string,
 ): string {
   return getStableAccentColor(categoryId ?? categoryName);
+}
+
+export function getClassificationColor(
+  categoryId: string | null,
+  categoryName: string,
+  action: SuggestedAction,
+): string {
+  if (categoryId || categoryName) {
+    return getCategoryColor(categoryId, categoryName);
+  }
+
+  return getActionColor(action);
 }
 
 export function getActionColor(action: SuggestedAction): string {
