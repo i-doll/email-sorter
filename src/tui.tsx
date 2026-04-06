@@ -10,7 +10,11 @@ import {
   resolveProvider,
   saveConfig,
 } from "./config.js";
-import { classifyMessage, shouldAutoApply } from "./classifier.js";
+import {
+  classifyMessage,
+  deriveSuggestedAction,
+  shouldAutoApply,
+} from "./classifier.js";
 import { HistoryStore } from "./history.js";
 import { ImapMailbox } from "./imap.js";
 import {
@@ -26,6 +30,7 @@ import type {
   AppConfig,
   AppMode,
   AppPaths,
+  CategoryDefinition,
   ClassificationResult,
   EmailContent,
   EmailFolder,
@@ -34,10 +39,11 @@ import type {
   ProfileConfig,
   ProviderConfig,
   ProviderType,
+  SuggestedAction,
 } from "./types.js";
 import { clip, nowIso } from "./utils.js";
 
-type FocusArea = "folders" | "messages";
+type FocusArea = "folders" | "messages" | "batch";
 type SetupPhase = "form" | "oauth-pending" | "oauth-manual" | "saving";
 type SettingsPhase = "form" | "oauth-pending" | "oauth-manual" | "saving";
 
@@ -68,6 +74,24 @@ interface ProviderSettingsAnswers {
   apiKey: string;
   callbackPort: string;
   oauthManualCode: string;
+}
+
+interface BatchClassificationEntry {
+  uid: number;
+  folder: string;
+  subject: string;
+  from: string;
+  date: string;
+  categoryId: string | null;
+  categoryName: string;
+  confidence: number;
+  suggestedAction: SuggestedAction;
+  reviewedAction: SuggestedAction;
+  reason: string;
+  edited: boolean;
+  status: "pending" | "applied" | "apply-failed";
+  statusMessage?: string;
+  classificationError?: string;
 }
 
 interface SetupStep {
@@ -480,7 +504,23 @@ function Dashboard({
   const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
   const [confirmApply, setConfirmApply] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [batchPromptOpen, setBatchPromptOpen] = useState(false);
+  const [batchCountInput, setBatchCountInput] = useState("100");
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchApplying, setBatchApplying] = useState(false);
+  const [batchResults, setBatchResults] = useState<BatchClassificationEntry[]>([]);
+  const [batchResultIndex, setBatchResultIndex] = useState(0);
+  const [batchReviewOpen, setBatchReviewOpen] = useState(false);
+  const [batchReviewStep, setBatchReviewStep] = useState<"category" | "action">(
+    "category",
+  );
+  const [batchReviewCategoryId, setBatchReviewCategoryId] = useState("");
+  const [batchReviewActionValue, setBatchReviewActionValue] = useState("none");
+  const [batchReviewChoiceIndex, setBatchReviewChoiceIndex] = useState(0);
   const mailboxRef = useRef<ImapMailbox | null>(null);
+  const lastFolderPathRef = useRef<string | null>(null);
+  const categories = resolveCategories(profile);
+  const activeProvider = resolveProvider(profile);
 
   useEffect(() => {
     let cancelled = false;
@@ -551,6 +591,13 @@ function Dashboard({
         const nextMessageIndex = nextMessages.length === 0 ? 0 : 0;
         setMessageIndex(nextMessageIndex);
         setClassification(null);
+        const folderChanged = lastFolderPathRef.current !== selectedFolder.path;
+        lastFolderPathRef.current = selectedFolder.path;
+        if (folderChanged) {
+          setBatchResults([]);
+          setBatchResultIndex(0);
+          setFocus((current) => (current === "batch" ? "messages" : current));
+        }
 
         if (nextMessages[0]) {
           const fullMessage = await mailbox.getMessage(
@@ -609,7 +656,14 @@ function Dashboard({
   }, [selectedFolder, selectedPreview?.uid]);
 
   useInput((input, key) => {
-    if (settingsOpen) {
+    if (settingsOpen || batchPromptOpen || batchReviewOpen) {
+      return;
+    }
+
+    if (batchRunning || batchApplying) {
+      if (key.ctrl && input === "c") {
+        exit();
+      }
       return;
     }
 
@@ -656,7 +710,7 @@ function Dashboard({
     }
 
     if (isPaneSwitchKey(input, key)) {
-      setFocus((current) => (current === "folders" ? "messages" : "folders"));
+      setFocus((current) => nextFocusArea(current, batchResults.length > 0));
       return;
     }
 
@@ -691,6 +745,10 @@ function Dashboard({
         void classifyCurrent();
         return;
       case "a":
+        if (focus === "batch") {
+          void applySelectedBatchResult();
+          return;
+        }
         if (!classification || classification.suggestedAction.type === "none") {
           setStatus("No mailbox action is available for the current message");
           return;
@@ -726,8 +784,25 @@ function Dashboard({
           });
         }
         return;
+      case "A":
+        if (focus === "batch") {
+          void applyAllBatchResults();
+          return;
+        }
+        return;
       case "m":
         setMode((current) => cycleMode(current));
+        return;
+      case "b":
+        setBatchCountInput("100");
+        setBatchPromptOpen(true);
+        setStatus("Enter how many messages to classify from the current folder.");
+        return;
+      case "e":
+        if (focus === "batch") {
+          openBatchReviewEditor();
+          return;
+        }
         return;
       case "s":
         setSettingsOpen(true);
@@ -754,6 +829,20 @@ function Dashboard({
           direction === "up"
             ? Math.max(0, current - 1)
             : Math.min(folders.length - 1, current + 1);
+        return next;
+      });
+      return;
+    }
+
+    if (focus === "batch") {
+      setBatchResultIndex((current) => {
+        if (batchResults.length === 0) {
+          return current;
+        }
+        const next =
+          direction === "up"
+            ? Math.max(0, current - 1)
+            : Math.min(batchResults.length - 1, current + 1);
         return next;
       });
       return;
@@ -844,10 +933,289 @@ function Dashboard({
     }
   };
 
-  const provider = resolveProvider(profile);
+  const classifyBatch = async (requestedCount: number): Promise<void> => {
+    const mailbox = mailboxRef.current;
+    if (!mailbox || !selectedFolder) {
+      setStatus("No folder is selected");
+      return;
+    }
+
+    const batchSize = resolveBatchSize(requestedCount);
+    setBatchPromptOpen(false);
+    setBatchRunning(true);
+    setBatchResults([]);
+    setBatchResultIndex(0);
+    setStatus(`Loading up to ${batchSize} messages from ${selectedFolder.path}...`);
+
+    try {
+      const previews = await mailbox.listMessages(selectedFolder.path, batchSize);
+      if (previews.length === 0) {
+        setStatus("Folder is empty");
+        return;
+      }
+
+      const providerConfig = activeProvider;
+      const provider = createProviderClient(providerConfig, secrets);
+      const nextResults: BatchClassificationEntry[] = [];
+      let failedCount = 0;
+
+      for (let index = 0; index < previews.length; index += 1) {
+        const preview = previews[index];
+        if (!preview) {
+          continue;
+        }
+
+        setStatus(
+          `Classifying ${index + 1}/${previews.length}: ${clip(preview.subject, 48)}`,
+        );
+        try {
+          const fullMessage = await mailbox.getMessage(preview.folder, preview.uid);
+          const result = await classifyMessage(
+            provider,
+            fullMessage,
+            categories,
+            {
+              providerId: providerConfig.id,
+              providerLabel: providerConfig.label,
+              model: providerConfig.model,
+            },
+            mode,
+            profile.privacyMode,
+            profile.imap.archiveFolder,
+          );
+          nextResults.push({
+            uid: fullMessage.uid,
+            folder: fullMessage.folder,
+            subject: fullMessage.subject,
+            from: fullMessage.from,
+            date: fullMessage.date,
+            categoryId: result.category.id,
+            categoryName: result.category.name,
+            confidence: result.confidence,
+            suggestedAction: result.suggestedAction,
+            reviewedAction: result.suggestedAction,
+            reason: result.reason,
+            edited: false,
+            status: "pending",
+          });
+        } catch (error) {
+          failedCount += 1;
+          nextResults.push({
+            uid: preview.uid,
+            folder: preview.folder,
+            subject: preview.subject,
+            from: preview.from,
+            date: preview.date,
+            categoryId: null,
+            categoryName: "Unreviewed",
+            confidence: 0,
+            suggestedAction: { type: "none" },
+            reviewedAction: { type: "none" },
+            reason: (error as Error).message,
+            edited: false,
+            status: "pending",
+            classificationError: (error as Error).message,
+          });
+        }
+      }
+
+      setBatchResults(nextResults);
+      setBatchResultIndex(0);
+      setFocus(nextResults.length > 0 ? "batch" : focus);
+      setStatus(
+        failedCount > 0
+          ? `Batch classified ${nextResults.length} messages from ${selectedFolder.path} with ${failedCount} failures`
+          : `Batch classified ${nextResults.length} messages from ${selectedFolder.path}`,
+      );
+    } catch (error) {
+      setStatus((error as Error).message);
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
+  const openBatchReviewEditor = (): void => {
+    const entry = batchResults[batchResultIndex];
+    if (!entry) {
+      setStatus("No batch result is selected");
+      return;
+    }
+
+    const initialCategoryId = entry.categoryId ?? categories[0]?.id ?? "";
+    setBatchReviewCategoryId(initialCategoryId);
+    setBatchReviewActionValue(serializeSuggestedAction(entry.reviewedAction));
+    setBatchReviewChoiceIndex(
+      Math.max(
+        0,
+        categories.findIndex((category) => category.id === initialCategoryId),
+      ),
+    );
+    setBatchReviewStep("category");
+    setBatchReviewOpen(true);
+    setStatus("Reviewing selected batch result...");
+  };
+
+  const applySelectedBatchResult = async (): Promise<void> => {
+    const entry = batchResults[batchResultIndex];
+    if (!entry) {
+      setStatus("No batch result is selected");
+      return;
+    }
+
+    if (entry.reviewedAction.type === "none") {
+      setStatus("The selected batch result has no mailbox action");
+      return;
+    }
+
+    setBatchApplying(true);
+    try {
+      const resultMessage = await applyBatchEntry({
+        entry,
+        mailbox: mailboxRef.current,
+        history,
+        mode,
+        providerId: activeProvider.id,
+      });
+      setBatchResults((previous) =>
+        previous.map((candidate, index) =>
+          index === batchResultIndex
+            ? {
+                ...candidate,
+                status: "applied",
+                statusMessage: resultMessage,
+              }
+            : candidate,
+        ),
+      );
+      await refreshHistory(history, setHistoryEntries);
+      if (mailboxRef.current) {
+        await refreshFolders({
+          mailbox: mailboxRef.current,
+          profile,
+          selectedFolderPath: selectedFolder?.path,
+          setFolders,
+          setFolderIndex,
+          setMessages,
+          setMessageIndex,
+          setSelectedMessage,
+          setClassification,
+          setStatus,
+        });
+      }
+      setStatus(resultMessage);
+    } catch (error) {
+      const message = (error as Error).message;
+      setBatchResults((previous) =>
+        previous.map((candidate, index) =>
+          index === batchResultIndex
+            ? {
+                ...candidate,
+                status: "apply-failed",
+                statusMessage: message,
+              }
+            : candidate,
+        ),
+      );
+      setStatus(message);
+    } finally {
+      setBatchApplying(false);
+    }
+  };
+
+  const applyAllBatchResults = async (): Promise<void> => {
+    const actionableEntries = batchResults
+      .map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => canApplyBatchEntry(entry));
+
+    if (actionableEntries.length === 0) {
+      setStatus("No reviewed batch actions are available to apply");
+      return;
+    }
+
+    setBatchApplying(true);
+    let appliedCount = 0;
+    let failedCount = 0;
+
+    try {
+      for (let index = 0; index < actionableEntries.length; index += 1) {
+        const target = actionableEntries[index];
+        if (!target) {
+          continue;
+        }
+
+        setStatus(
+          `Applying ${index + 1}/${actionableEntries.length}: ${clip(target.entry.subject, 48)}`,
+        );
+        try {
+          const resultMessage = await applyBatchEntry({
+            entry: target.entry,
+            mailbox: mailboxRef.current,
+            history,
+            mode,
+            providerId: activeProvider.id,
+          });
+          appliedCount += 1;
+          setBatchResults((previous) =>
+            previous.map((candidate, candidateIndex) =>
+              candidateIndex === target.index
+                ? {
+                    ...candidate,
+                    status: "applied",
+                    statusMessage: resultMessage,
+                  }
+                : candidate,
+            ),
+          );
+        } catch (error) {
+          failedCount += 1;
+          const message = (error as Error).message;
+          setBatchResults((previous) =>
+            previous.map((candidate, candidateIndex) =>
+              candidateIndex === target.index
+                ? {
+                    ...candidate,
+                    status: "apply-failed",
+                    statusMessage: message,
+                  }
+                : candidate,
+            ),
+          );
+        }
+      }
+
+      await refreshHistory(history, setHistoryEntries);
+      if (mailboxRef.current) {
+        await refreshFolders({
+          mailbox: mailboxRef.current,
+          profile,
+          selectedFolderPath: selectedFolder?.path,
+          setFolders,
+          setFolderIndex,
+          setMessages,
+          setMessageIndex,
+          setSelectedMessage,
+          setClassification,
+          setStatus,
+        });
+      }
+      setStatus(
+        failedCount > 0
+          ? `Applied ${appliedCount} batch actions with ${failedCount} failures`
+          : `Applied ${appliedCount} batch actions`,
+      );
+    } finally {
+      setBatchApplying(false);
+    }
+  };
+
+  const selectedBatchResult = batchResults[batchResultIndex] ?? null;
   const footerText = confirmApply
     ? "Confirm apply: y yes | n cancel"
-    : "tab switch pane | arrows/jk move | c classify | a apply | m cycle mode | s settings | r refresh | q quit";
+    : batchRunning || batchApplying
+      ? "Batch classification in progress..."
+      : focus === "batch" && batchResults.length > 0
+        ? "tab switch pane | arrows/jk move | e edit review | a apply selected | A apply all reviewed | b rerun batch | r refresh | q quit"
+        : "tab switch pane | arrows/jk move | c classify | b batch classify | a apply | m cycle mode | s settings | r refresh | q quit";
 
   return (
     <Box flexDirection="column" padding={1}>
@@ -855,7 +1223,7 @@ function Dashboard({
         {profile.name}
       </Text>
       <Text>
-        IMAP {profile.imap.username} | Provider {provider.label} ({provider.model})
+        IMAP {profile.imap.username} | Provider {activeProvider.label} ({activeProvider.model})
         {" | "}Mode {mode} | Focus {focus}
       </Text>
       <Box marginTop={1} gap={1}>
@@ -866,12 +1234,23 @@ function Dashboard({
           {renderMessageLines(messages, messageIndex)}
         </Pane>
         <Pane title="Detail" width="40%">
-          {renderDetailLines(selectedMessage, classification)}
+          {focus === "batch" && selectedBatchResult
+            ? renderBatchDetailLines(selectedBatchResult)
+            : renderDetailLines(selectedMessage, classification)}
         </Pane>
       </Box>
       <Box marginTop={1}>
-        <Pane title="Recent Activity" width="100%">
-          {renderHistoryLines(historyEntries)}
+        <Pane
+          title={
+            batchResults.length > 0
+              ? `Batch Results ${focus === "batch" ? "•" : ""}`
+              : "Recent Activity"
+          }
+          width="100%"
+        >
+          {batchResults.length > 0
+            ? renderBatchResultLines(batchResults, batchResultIndex)
+            : renderHistoryLines(historyEntries)}
         </Pane>
       </Box>
       <Box marginTop={1} flexDirection="column">
@@ -894,6 +1273,75 @@ function Dashboard({
             setStatus("Provider settings saved");
           }}
           onFatalError={onFatalError}
+        />
+      ) : null}
+      {batchPromptOpen ? (
+        <BatchClassificationPrompt
+          value={batchCountInput}
+          onChange={setBatchCountInput}
+          onCancel={() => {
+            setBatchPromptOpen(false);
+            setStatus("Batch classification cancelled");
+          }}
+          onSubmit={() => {
+            void classifyBatch(resolveBatchSizeInput(batchCountInput, 100));
+          }}
+        />
+      ) : null}
+      {batchReviewOpen && selectedBatchResult ? (
+        <BatchReviewEditor
+          categories={categories}
+          archiveFolder={profile.imap.archiveFolder}
+          entry={selectedBatchResult}
+          step={batchReviewStep}
+          selectedChoiceIndex={batchReviewChoiceIndex}
+          currentCategoryId={batchReviewCategoryId}
+          currentActionValue={batchReviewActionValue}
+          onStepChange={setBatchReviewStep}
+          onSelectedChoiceIndexChange={setBatchReviewChoiceIndex}
+          onCategoryChange={setBatchReviewCategoryId}
+          onActionValueChange={setBatchReviewActionValue}
+          onCancel={() => {
+            setBatchReviewOpen(false);
+            setStatus("Batch review closed");
+          }}
+          onSave={(nextCategoryId, nextAction) => {
+            const category = categories.find((candidate) => candidate.id === nextCategoryId);
+            if (!category) {
+              setStatus("Selected category is invalid");
+              setBatchReviewOpen(false);
+              return;
+            }
+
+            setBatchResults((previous) =>
+              previous.map((candidate, index) => {
+                if (index !== batchResultIndex) {
+                  return candidate;
+                }
+
+                const edited =
+                  candidate.categoryId !== category.id ||
+                  !isSameAction(candidate.reviewedAction, nextAction);
+                const nextEntry: BatchClassificationEntry = {
+                  ...candidate,
+                  categoryId: category.id,
+                  categoryName: category.name,
+                  reviewedAction: nextAction,
+                  edited,
+                  status: edited ? "pending" : candidate.status,
+                };
+                if (edited) {
+                  nextEntry.statusMessage = "Review updated";
+                } else if (candidate.statusMessage) {
+                  nextEntry.statusMessage = candidate.statusMessage;
+                }
+
+                return nextEntry;
+              }),
+            );
+            setBatchReviewOpen(false);
+            setStatus("Batch review updated");
+          }}
         />
       ) : null}
     </Box>
@@ -1245,6 +1693,158 @@ function Pane({
   );
 }
 
+function BatchClassificationPrompt({
+  value,
+  onChange,
+  onCancel,
+  onSubmit,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onCancel: () => void;
+  onSubmit: () => void;
+}): React.JSX.Element {
+  useInput((input, key) => {
+    if (key.escape || input === "q") {
+      onCancel();
+    }
+  });
+
+  return (
+    <Box marginTop={1} borderStyle="round" flexDirection="column" paddingX={1}>
+      <Text bold color="yellow">
+        Batch Classify
+      </Text>
+      <Text>How many messages from the current folder should be classified?</Text>
+      <TextInput value={value} onChange={onChange} onSubmit={onSubmit} />
+      <Text dimColor>Enter a number, then press Enter. Esc cancels.</Text>
+    </Box>
+  );
+}
+
+function BatchReviewEditor({
+  categories,
+  archiveFolder,
+  entry,
+  step,
+  selectedChoiceIndex,
+  currentCategoryId,
+  currentActionValue,
+  onStepChange,
+  onSelectedChoiceIndexChange,
+  onCategoryChange,
+  onActionValueChange,
+  onCancel,
+  onSave,
+}: {
+  categories: CategoryDefinition[];
+  archiveFolder: string;
+  entry: BatchClassificationEntry;
+  step: "category" | "action";
+  selectedChoiceIndex: number;
+  currentCategoryId: string;
+  currentActionValue: string;
+  onStepChange: (step: "category" | "action") => void;
+  onSelectedChoiceIndexChange: (index: number) => void;
+  onCategoryChange: (categoryId: string) => void;
+  onActionValueChange: (value: string) => void;
+  onCancel: () => void;
+  onSave: (categoryId: string, action: SuggestedAction) => void;
+}): React.JSX.Element {
+  const categoryChoices = categories.map((category) => ({
+    value: category.id,
+    label: `${category.name} - ${clip(category.description, 48)}`,
+  }));
+  const selectedCategory =
+    categories.find((category) => category.id === currentCategoryId) ?? categories[0];
+  const actionChoices = buildBatchActionChoices(selectedCategory, archiveFolder);
+  const currentChoices = step === "category" ? categoryChoices : actionChoices;
+  const selectedValue =
+    step === "category" ? currentCategoryId : currentActionValue;
+  const currentChoiceValuesKey = currentChoices.map((choice) => choice.value).join("\u0000");
+
+  useEffect(() => {
+    onSelectedChoiceIndexChange(resolveChoiceIndex(currentChoices, selectedValue));
+  }, [
+    currentChoiceValuesKey,
+    onSelectedChoiceIndexChange,
+    selectedValue,
+  ]);
+
+  useInput((input, key) => {
+    if (key.escape || input === "q") {
+      onCancel();
+      return;
+    }
+
+    if ((key.leftArrow || input === "h") && step === "action") {
+      onStepChange("category");
+      return;
+    }
+
+    if (key.upArrow || input === "k") {
+      onSelectedChoiceIndexChange(Math.max(0, selectedChoiceIndex - 1));
+      return;
+    }
+
+    if (key.downArrow || input === "j") {
+      onSelectedChoiceIndexChange(
+        Math.min(currentChoices.length - 1, selectedChoiceIndex + 1),
+      );
+      return;
+    }
+
+    if (key.return) {
+      const choice = currentChoices[selectedChoiceIndex];
+      if (!choice) {
+        return;
+      }
+
+      if (step === "category") {
+        const nextCategory =
+          categories.find((category) => category.id === choice.value) ?? categories[0];
+        if (!nextCategory) {
+          onCancel();
+          return;
+        }
+
+        onCategoryChange(nextCategory.id);
+        onActionValueChange(
+          serializeSuggestedAction(
+            deriveSuggestedAction(nextCategory, archiveFolder),
+          ),
+        );
+        onStepChange("action");
+        return;
+      }
+
+      onSave(currentCategoryId, parseSuggestedActionChoice(choice.value));
+    }
+  });
+
+  return (
+    <Box marginTop={1} borderStyle="round" flexDirection="column" paddingX={1}>
+      <Text bold color="yellow">
+        Review Batch Result
+      </Text>
+      <Text dimColor>{clip(entry.subject, 72)}</Text>
+      <Text>{step === "category" ? "Choose classification" : "Choose mailbox action"}</Text>
+      {currentChoices.map((choice, index) => (
+        <Text
+          key={choice.value}
+          {...(index === selectedChoiceIndex ? { color: "cyan" as const } : {})}
+        >
+          {index === selectedChoiceIndex ? "›" : " "} {index + 1}. {choice.label}
+        </Text>
+      ))}
+      <Text dimColor>
+        Use up/down or j/k, Enter to confirm, Esc to cancel.
+        {step === "action" ? " Left arrow or h goes back." : ""}
+      </Text>
+    </Box>
+  );
+}
+
 function renderFolderLines(folders: EmailFolder[], selectedIndex: number): string[] {
   return getVisibleItems(folders, selectedIndex, 12).map(({ item, index }) => {
     const marker = index === selectedIndex ? "›" : " ";
@@ -1295,6 +1895,24 @@ function renderDetailLines(
   return lines;
 }
 
+function renderBatchDetailLines(result: BatchClassificationEntry): string[] {
+  return [
+    result.subject,
+    result.from,
+    new Date(result.date).toLocaleString(),
+    "",
+    `Category: ${result.categoryName}`,
+    `Confidence: ${result.confidence.toFixed(2)}`,
+    `Suggested: ${describeSuggestedAction(result.suggestedAction)}`,
+    `Reviewed: ${describeSuggestedAction(result.reviewedAction)}`,
+    `Status: ${describeBatchStatus(result)}`,
+    "",
+    "Reason:",
+    clip(result.reason, 220),
+    ...(result.statusMessage ? ["", `Status message: ${clip(result.statusMessage, 220)}`] : []),
+  ];
+}
+
 function renderHistoryLines(historyEntries: HistoryEntry[]): string[] {
   if (historyEntries.length === 0) {
     return ["No actions yet"];
@@ -1305,15 +1923,173 @@ function renderHistoryLines(historyEntries: HistoryEntry[]): string[] {
   });
 }
 
+function renderBatchResultLines(
+  results: BatchClassificationEntry[],
+  selectedIndex: number,
+): string[] {
+  return getVisibleItems(results, selectedIndex, 10).map(({ item, index }) => {
+    const marker = index === selectedIndex ? "›" : " ";
+    return `${marker} ${batchStatusPrefix(item)} ${clip(item.subject, 24)} | ${clip(item.from, 20)} | ${clip(describeSuggestedAction(item.reviewedAction), 26)}`;
+  });
+}
+
 function describeAction(result: ClassificationResult): string {
-  switch (result.suggestedAction.type) {
+  return describeSuggestedAction(result.suggestedAction);
+}
+
+function describeSuggestedAction(action: SuggestedAction): string {
+  switch (action.type) {
     case "move":
-      return `move to ${result.suggestedAction.targetFolder}`;
+      return `move to ${action.targetFolder ?? "(missing target)"}`;
     case "archive":
-      return `archive to ${result.suggestedAction.targetFolder}`;
+      return `archive to ${action.targetFolder ?? "(missing target)"}`;
     default:
       return "no mailbox change";
   }
+}
+
+function describeBatchStatus(entry: BatchClassificationEntry): string {
+  if (entry.status === "applied") {
+    return "applied";
+  }
+
+  if (entry.status === "apply-failed") {
+    return "apply failed";
+  }
+
+  if (entry.classificationError) {
+    return entry.edited ? "reviewed after provider failure" : "needs review";
+  }
+
+  return entry.edited ? "review updated" : "pending";
+}
+
+function batchStatusPrefix(entry: BatchClassificationEntry): string {
+  if (entry.status === "applied") {
+    return "[ok]";
+  }
+
+  if (entry.status === "apply-failed") {
+    return "[!]";
+  }
+
+  if (entry.classificationError) {
+    return entry.edited ? "[~]" : "[x]";
+  }
+
+  return entry.edited ? "[~]" : "[ ]";
+}
+
+export function buildBatchActionChoices(
+  category: CategoryDefinition | undefined,
+  archiveFolder: string,
+): Array<{ value: string; label: string }> {
+  const options = [
+    {
+      value: "none",
+      label: "No mailbox change",
+    },
+  ];
+
+  if (category?.targetFolder) {
+    options.push({
+      value: `move:${category.targetFolder}`,
+      label: `Move to ${category.targetFolder}`,
+    });
+  }
+
+  options.push({
+    value: `archive:${archiveFolder}`,
+    label: `Archive to ${archiveFolder}`,
+  });
+
+  return options;
+}
+
+export function resolveChoiceIndex(
+  choices: Array<{ value: string }>,
+  selectedValue: string,
+): number {
+  const matchedIndex = choices.findIndex((choice) => choice.value === selectedValue);
+  return matchedIndex >= 0 ? matchedIndex : 0;
+}
+
+export function serializeSuggestedAction(action: SuggestedAction): string {
+  switch (action.type) {
+    case "move":
+      return `move:${action.targetFolder ?? ""}`;
+    case "archive":
+      return `archive:${action.targetFolder ?? ""}`;
+    default:
+      return "none";
+  }
+}
+
+export function parseSuggestedActionChoice(value: string): SuggestedAction {
+  if (value === "none") {
+    return { type: "none" };
+  }
+
+  if (value.startsWith("move:")) {
+    return {
+      type: "move",
+      targetFolder: value.slice("move:".length),
+    };
+  }
+
+  if (value.startsWith("archive:")) {
+    return {
+      type: "archive",
+      targetFolder: value.slice("archive:".length),
+    };
+  }
+
+  return { type: "none" };
+}
+
+function isSameAction(left: SuggestedAction, right: SuggestedAction): boolean {
+  return left.type === right.type && left.targetFolder === right.targetFolder;
+}
+
+function canApplyBatchEntry(entry: BatchClassificationEntry): boolean {
+  return entry.reviewedAction.type !== "none" && entry.status !== "applied";
+}
+
+async function applyBatchEntry({
+  entry,
+  mailbox,
+  history,
+  mode,
+  providerId,
+}: {
+  entry: BatchClassificationEntry;
+  mailbox: ImapMailbox | null;
+  history: HistoryStore;
+  mode: AppMode;
+  providerId: string;
+}): Promise<string> {
+  if (!mailbox) {
+    throw new Error("Mailbox connection is not available");
+  }
+
+  const result = await mailbox.applyAction(
+    entry.folder,
+    entry.uid,
+    entry.reviewedAction,
+  );
+  await history.append({
+    timestamp: nowIso(),
+    folder: entry.folder,
+    uid: entry.uid,
+    subject: entry.subject,
+    providerId,
+    mode,
+    categoryId: entry.categoryId ?? "manual-review",
+    confidence: entry.confidence,
+    suggestedAction: entry.suggestedAction,
+    appliedAction: entry.reviewedAction,
+  });
+  return result;
 }
 
 async function handleSetupSubmit({
@@ -1891,6 +2667,24 @@ export function isPaneSwitchKey(
   return key.tab === true || input === "\t";
 }
 
+export function nextFocusArea(
+  current: FocusArea,
+  hasBatchResults: boolean,
+): FocusArea {
+  if (!hasBatchResults) {
+    return current === "folders" ? "messages" : "folders";
+  }
+
+  switch (current) {
+    case "folders":
+      return "messages";
+    case "messages":
+      return "batch";
+    default:
+      return "folders";
+  }
+}
+
 export function getVisibleItems<T>(
   items: T[],
   selectedIndex: number,
@@ -1914,6 +2708,19 @@ export function getVisibleItems<T>(
   return items
     .slice(start, start + maxVisible)
     .map((item, offset) => ({ item, index: start + offset }));
+}
+
+export function resolveBatchSizeInput(input: string, fallback: number): number {
+  const parsed = Number.parseInt(input.trim(), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return fallback;
+  }
+
+  return resolveBatchSize(parsed);
+}
+
+function resolveBatchSize(count: number): number {
+  return Math.max(1, Math.min(500, Math.floor(count)));
 }
 
 function normalizeBoolean(input: string): "y" | "n" {

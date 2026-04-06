@@ -135,6 +135,16 @@ export function normalizeText(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
+export function sanitizePromptText(value: string): string {
+  return Buffer.from(value, "utf8")
+    .toString("utf8")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, " ")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export async function writeJsonFile(
   filePath: string,
   value: unknown,

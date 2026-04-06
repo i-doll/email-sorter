@@ -10,7 +10,7 @@ import type {
   ProviderSelection,
   SuggestedAction,
 } from "./types.js";
-import { clip, extractJsonBlock } from "./utils.js";
+import { clip, extractJsonBlock, sanitizePromptText } from "./utils.js";
 
 const providerClassificationSchema = z.object({
   categoryId: z.string().min(1),
@@ -23,11 +23,11 @@ export function buildSystemPrompt(categories: CategoryDefinition[]): string {
   const categoriesText = categories
     .map(
       (category) =>
-        `- ${category.id}: ${category.name}. ${category.description}`,
+        `- ${sanitizePromptText(category.id)}: ${sanitizePromptText(category.name)}. ${sanitizePromptText(category.description)}`,
     )
     .join("\n");
 
-  return [
+  return sanitizePromptText([
     "You classify email into exactly one category.",
     "Return JSON only.",
     "JSON shape:",
@@ -35,16 +35,18 @@ export function buildSystemPrompt(categories: CategoryDefinition[]): string {
     "Only use one of these category ids:",
     categoriesText,
     "Set needsFullBody=true only when the snippet is insufficient and a fuller body is required.",
-  ].join("\n");
+  ].join("\n"));
 }
 
 export function buildUserPrompt(input: ClassifierInput): string {
-  const body = input.fullBody ? clip(input.fullBody, 6000) : "(not provided)";
+  const body = input.fullBody
+    ? sanitizePromptText(clip(input.fullBody, 6000))
+    : "(not provided)";
   return [
-    `Subject: ${input.preview.subject || "(no subject)"}`,
-    `From: ${input.preview.from || "(unknown sender)"}`,
-    `Date: ${input.preview.date || "(unknown date)"}`,
-    `Snippet: ${clip(input.snippet || "(empty)", 1200)}`,
+    `Subject: ${sanitizePromptText(input.preview.subject || "(no subject)")}`,
+    `From: ${sanitizePromptText(input.preview.from || "(unknown sender)")}`,
+    `Date: ${sanitizePromptText(input.preview.date || "(unknown date)")}`,
+    `Snippet: ${sanitizePromptText(clip(input.snippet || "(empty)", 1200))}`,
     `Full body available: ${input.fullBody ? "yes" : "no"}`,
     `Full body: ${body}`,
     `Privacy mode: ${input.privacyMode}`,

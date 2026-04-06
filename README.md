@@ -33,10 +33,13 @@ The Codex OAuth picker includes the current subscription-visible choices shown i
 
 ## Controls
 
-- `tab`: switch between folders and messages
+- `tab`: switch between folders, messages, and batch results when a batch has been classified
 - `up/down` or `j/k`: move the current selection
 - `c`: classify the current message
-- `a`: apply the suggested action
+- `b`: classify a batch of messages from the current folder and open batch results
+- `e`: edit the selected batch review entry when focus is on batch results
+- `a`: apply the suggested action, or apply the selected reviewed batch action
+- `A`: apply all reviewed batch actions with a mailbox change
 - `m`: cycle mode
 - `s`: edit provider and model settings
 - `r`: refresh mailbox state

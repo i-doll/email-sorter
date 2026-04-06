@@ -27,6 +27,7 @@ function formatAddress(entry: unknown): string {
 
 export class ImapMailbox {
   private client: ImapFlow | null = null;
+  private folderRefsCache: FolderRef[] | null = null;
 
   constructor(
     private readonly settings: ImapSettings,
@@ -61,18 +62,15 @@ export class ImapMailbox {
 
     await this.client.logout().catch(() => undefined);
     this.client = null;
+    this.folderRefsCache = null;
   }
 
   async listFolders(): Promise<EmailFolder[]> {
     const client = this.getClient();
-    const folders = await client.list();
+    const folders = await this.listFolderRefs(true);
     const result: EmailFolder[] = [];
 
     for (const folder of folders) {
-      if (!folder.path) {
-        continue;
-      }
-
       const status = await client.status(folder.path, {
         messages: true,
         unseen: true,
@@ -162,12 +160,13 @@ export class ImapMailbox {
 
   async ensureFolder(path: string): Promise<void> {
     const client = this.getClient();
-    const folders = await this.listFolders();
+    const folders = await this.listFolderRefs();
     if (folders.some((folder) => folder.path === path)) {
       return;
     }
 
     await client.mailboxCreate(path);
+    await this.listFolderRefs(true);
   }
 
   async applyAction(
@@ -211,11 +210,7 @@ export class ImapMailbox {
       return targetFolder;
     }
 
-    const client = this.getClient();
-    const folders = (await client.list()).filter(
-      (folder): folder is ListResponse =>
-        Boolean(folder.path),
-    );
+    const folders = await this.listFolderRefs();
     const exactMatch = findFolderByPath(folders, normalizedTarget);
     if (exactMatch) {
       return exactMatch.path;
@@ -245,6 +240,23 @@ export class ImapMailbox {
     }
 
     return normalizedTarget;
+  }
+
+  private async listFolderRefs(forceRefresh = false): Promise<FolderRef[]> {
+    if (this.folderRefsCache && !forceRefresh) {
+      return this.folderRefsCache;
+    }
+
+    const client = this.getClient();
+    const folders = (await client.list())
+      .filter((folder): folder is ListResponse => Boolean(folder.path))
+      .map((folder) => ({
+        path: folder.path,
+        name: folder.name,
+        delimiter: folder.delimiter,
+      }));
+    this.folderRefsCache = folders;
+    return folders;
   }
 }
 

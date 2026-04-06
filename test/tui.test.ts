@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildBatchActionChoices,
   getVisibleItems,
   isPaneSwitchKey,
+  nextFocusArea,
+  parseSuggestedActionChoice,
+  resolveChoiceIndex,
   resolveModelSelection,
+  resolveBatchSizeInput,
+  serializeSuggestedAction,
   upsertActiveProvider,
 } from "../src/tui.js";
 import type { ProfileConfig } from "../src/types.js";
@@ -39,6 +45,14 @@ test("isPaneSwitchKey handles Ink tab metadata and raw tab input", () => {
   assert.equal(isPaneSwitchKey("", {}), false);
 });
 
+test("nextFocusArea cycles batch pane when results exist", () => {
+  assert.equal(nextFocusArea("folders", false), "messages");
+  assert.equal(nextFocusArea("messages", false), "folders");
+  assert.equal(nextFocusArea("folders", true), "messages");
+  assert.equal(nextFocusArea("messages", true), "batch");
+  assert.equal(nextFocusArea("batch", true), "folders");
+});
+
 test("getVisibleItems scrolls around the selected index", () => {
   const items = Array.from({ length: 20 }, (_, index) => index);
   assert.deepEqual(
@@ -53,6 +67,51 @@ test("getVisibleItems scrolls around the selected index", () => {
     getVisibleItems(items, 19, 5).map(({ index }) => index),
     [15, 16, 17, 18, 19],
   );
+});
+
+test("resolveBatchSizeInput validates and clamps values", () => {
+  assert.equal(resolveBatchSizeInput("100", 50), 100);
+  assert.equal(resolveBatchSizeInput("0", 50), 50);
+  assert.equal(resolveBatchSizeInput("abc", 50), 50);
+  assert.equal(resolveBatchSizeInput("9999", 50), 500);
+});
+
+test("batch review action helpers round-trip actions and choices", () => {
+  assert.deepEqual(parseSuggestedActionChoice("none"), { type: "none" });
+  assert.deepEqual(parseSuggestedActionChoice("move:Newsletters"), {
+    type: "move",
+    targetFolder: "Newsletters",
+  });
+  assert.deepEqual(parseSuggestedActionChoice("archive:Archive"), {
+    type: "archive",
+    targetFolder: "Archive",
+  });
+  assert.equal(
+    serializeSuggestedAction({ type: "move", targetFolder: "Receipts" }),
+    "move:Receipts",
+  );
+  assert.equal(
+    buildBatchActionChoices(
+      {
+        id: "newsletter",
+        name: "Newsletter",
+        description: "Digest mail",
+        targetFolder: "Newsletters",
+      },
+      "Archive",
+    ).length,
+    3,
+  );
+});
+
+test("resolveChoiceIndex matches by value and falls back to zero", () => {
+  const choices = [
+    { value: "important" },
+    { value: "newsletter" },
+    { value: "receipts" },
+  ];
+  assert.equal(resolveChoiceIndex(choices, "newsletter"), 1);
+  assert.equal(resolveChoiceIndex(choices, "missing"), 0);
 });
 
 test("upsertActiveProvider replaces the active provider config", () => {

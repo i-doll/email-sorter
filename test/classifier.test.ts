@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deriveSuggestedAction, shouldAutoApply } from "../src/classifier.js";
-import type { ClassificationResult } from "../src/types.js";
+import {
+  buildUserPrompt,
+  deriveSuggestedAction,
+  shouldAutoApply,
+} from "../src/classifier.js";
+import type { ClassificationResult, ClassifierInput } from "../src/types.js";
 
 test("deriveSuggestedAction prefers explicit target folder", () => {
   const action = deriveSuggestedAction(
@@ -57,4 +61,33 @@ test("shouldAutoApply only allows high confidence safe actions", () => {
 
   assert.equal(shouldAutoApply("auto-apply-safe-actions", result), true);
   assert.equal(shouldAutoApply("suggest-and-confirm", result), false);
+});
+
+test("buildUserPrompt strips control characters from email text", () => {
+  const input: ClassifierInput = {
+    preview: {
+      uid: 1,
+      folder: "INBOX",
+      subject: "Hello\u0000World",
+      from: "sender\u0007@example.com",
+      date: "2026-04-06",
+      flags: [],
+    },
+    snippet: "Short\u000Bsnippet",
+    fullBody: "Body\u0000with\u0008controls",
+    categories: [
+      {
+        id: "important",
+        name: "Important",
+        description: "Needs attention",
+      },
+    ],
+    privacyMode: "metadata-first",
+  };
+
+  const prompt = buildUserPrompt(input);
+  assert.equal(prompt.includes("\u0000"), false);
+  assert.equal(prompt.includes("\u0007"), false);
+  assert.equal(prompt.includes("\u0008"), false);
+  assert.equal(prompt.includes("\u000B"), false);
 });
