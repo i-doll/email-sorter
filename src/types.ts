@@ -197,6 +197,7 @@ export interface ClassifierInput {
   fullBody?: string;
   categories: CategoryDefinition[];
   learnedPolicies?: LearnedPolicy[] | undefined;
+  currentTimestamp?: string | undefined;
   privacyMode: PrivacyMode;
 }
 

@@ -11,7 +11,7 @@ import type {
   ProviderSelection,
   SuggestedAction,
 } from "./types.js";
-import { clip, extractJsonBlock, sanitizePromptText } from "./utils.js";
+import { clip, extractJsonBlock, nowIso, sanitizePromptText } from "./utils.js";
 
 const providerClassificationSchema = z.object({
   categoryId: z.string().min(1),
@@ -23,6 +23,7 @@ const providerClassificationSchema = z.object({
 export function buildSystemPrompt(
   categories: CategoryDefinition[],
   learnedPolicies: LearnedPolicy[] = [],
+  currentTimestamp = nowIso(),
 ): string {
   const categoriesText = categories
     .map(
@@ -34,6 +35,8 @@ export function buildSystemPrompt(
   return sanitizePromptText([
     "You classify email into exactly one category.",
     "Use learned mailbox behavior as guidance, not as a hard rule.",
+    `Current time: ${sanitizePromptText(currentTimestamp)}`,
+    "Email age matters for triage. Older emails are more likely to be archivable when they are no longer time-sensitive.",
     "Return JSON only.",
     "JSON shape:",
     '{"categoryId":"string","confidence":0.0,"reason":"short string","needsFullBody":false}',
@@ -111,11 +114,13 @@ export async function classifyMessage(
   archiveFolder: string,
   learnedPolicies: LearnedPolicy[] = [],
 ): Promise<ClassificationResult> {
+  const currentTimestamp = nowIso();
   const initial = await provider.classifyEmail({
     preview: email,
     snippet: email.snippet,
     categories,
     learnedPolicies,
+    currentTimestamp,
     privacyMode,
   });
 
@@ -127,6 +132,7 @@ export async function classifyMessage(
         fullBody: email.text,
         categories,
         learnedPolicies,
+        currentTimestamp,
         privacyMode,
       })
       : initial;
