@@ -7,6 +7,9 @@ import {
   getBatchTableColumnWidths,
   getClassificationColor,
   getVisibleItems,
+  getVisibleWindow,
+  getScrollCountLabel,
+  getScrollbarMetrics,
   isPaneSwitchKey,
   nextFocusArea,
   normalizeSenderDomain,
@@ -73,6 +76,20 @@ test("getVisibleItems scrolls around the selected index", () => {
     getVisibleItems(items, 19, 5).map(({ index }) => index),
     [15, 16, 17, 18, 19],
   );
+});
+
+test("getVisibleWindow reports range metadata for long lists", () => {
+  const window = getVisibleWindow(
+    Array.from({ length: 20 }, (_, index) => index),
+    10,
+    5,
+  );
+
+  assert.deepEqual(window.visibleItems.map(({ index }) => index), [8, 9, 10, 11, 12]);
+  assert.equal(window.startIndex, 8);
+  assert.equal(window.endIndex, 12);
+  assert.equal(window.safeSelectedIndex, 10);
+  assert.equal(window.hasOverflow, true);
 });
 
 test("resolveBatchSizeInput validates and clamps values", () => {
@@ -146,6 +163,32 @@ test("getBatchTableColumnWidths allocates the full table width", () => {
 test("estimatePaneContentWidth leaves room for chrome", () => {
   assert.equal(estimatePaneContentWidth(120, 1), 114);
   assert.equal(estimatePaneContentWidth(120, 0.4, 2), 42);
+});
+
+test("getScrollbarMetrics reflects top middle and bottom scroll positions", () => {
+  const top = getScrollbarMetrics(getVisibleWindow(Array.from({ length: 20 }, (_, i) => i), 0, 5));
+  const middle = getScrollbarMetrics(getVisibleWindow(Array.from({ length: 20 }, (_, i) => i), 10, 5));
+  const bottom = getScrollbarMetrics(getVisibleWindow(Array.from({ length: 20 }, (_, i) => i), 19, 5));
+
+  assert.deepEqual(top, { thumbStart: 0, thumbSize: 1, trackSize: 5 });
+  assert.equal((middle?.thumbStart ?? -1) > 0, true);
+  assert.deepEqual(bottom, { thumbStart: 4, thumbSize: 1, trackSize: 5 });
+});
+
+test("getScrollCountLabel reports selected and end positions", () => {
+  const selectedWindow = getVisibleWindow(
+    Array.from({ length: 42 }, (_, index) => index),
+    7,
+    10,
+  );
+  const endWindow = getVisibleWindow(
+    Array.from({ length: 42 }, (_, index) => index),
+    0,
+    10,
+  );
+
+  assert.equal(getScrollCountLabel(selectedWindow), "8/42");
+  assert.equal(getScrollCountLabel(endWindow, "end"), "10/42");
 });
 
 test("getBatchStatusColor reflects apply and error states", () => {

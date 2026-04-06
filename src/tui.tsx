@@ -111,6 +111,24 @@ interface BatchTableColumnWidths {
   subject: number;
 }
 
+interface VisibleWindow<T> {
+  visibleItems: Array<{ item: T; index: number }>;
+  totalCount: number;
+  selectedIndex: number;
+  safeSelectedIndex: number;
+  startIndex: number;
+  endIndex: number;
+  visibleCount: number;
+  maxVisible: number;
+  hasOverflow: boolean;
+}
+
+interface ScrollbarMetrics {
+  thumbStart: number;
+  thumbSize: number;
+  trackSize: number;
+}
+
 interface SetupStep {
   key: keyof SetupAnswers;
   label: string;
@@ -1249,8 +1267,14 @@ function Dashboard({
   };
 
   const selectedBatchResult = batchResults[batchResultIndex] ?? null;
+  const folderPaneContentWidth = estimatePaneContentWidth(stdout.columns ?? 120, 0.24, 2);
+  const messagePaneContentWidth = estimatePaneContentWidth(stdout.columns ?? 120, 0.36, 2);
   const batchPaneContentWidth = estimatePaneContentWidth(stdout.columns ?? 120, 1);
   const detailPaneContentWidth = estimatePaneContentWidth(stdout.columns ?? 120, 0.4, 2);
+  const folderWindow = getVisibleWindow(folders, folderIndex, 12);
+  const messageWindow = getVisibleWindow(messages, messageIndex, 12);
+  const batchWindow = getVisibleWindow(batchResults, batchResultIndex, 10);
+  const historyWindow = getVisibleWindow(historyEntries, 0, 6);
   const footerText = confirmApply
     ? "Confirm apply: y yes | n cancel"
     : batchRunning || batchApplying
@@ -1269,11 +1293,29 @@ function Dashboard({
         {" | "}Mode {mode} | Focus {focus}
       </Text>
       <Box marginTop={1} gap={1}>
-        <Pane title={`Folders ${focus === "folders" ? "•" : ""}`} width="24%">
-          <TextLineList lines={renderFolderLines(folders, folderIndex)} />
+        <Pane
+          title={`Folders ${focus === "folders" ? "•" : ""}`}
+          width="24%"
+          titleRight={getScrollCountLabel(folderWindow)}
+        >
+          <TextLineList
+            window={folderWindow}
+            contentWidth={folderPaneContentWidth}
+            renderLine={(item, index, width) =>
+              renderFolderLine(item, index, folderIndex, width)}
+          />
         </Pane>
-        <Pane title={`Messages ${focus === "messages" ? "•" : ""}`} width="36%">
-          <TextLineList lines={renderMessageLines(messages, messageIndex)} />
+        <Pane
+          title={`Messages ${focus === "messages" ? "•" : ""}`}
+          width="36%"
+          titleRight={getScrollCountLabel(messageWindow)}
+        >
+          <TextLineList
+            window={messageWindow}
+            contentWidth={messagePaneContentWidth}
+            renderLine={(item, index, width) =>
+              renderMessageLine(item, index, messageIndex, width)}
+          />
         </Pane>
         <Pane title="Detail" width="40%">
           {focus === "batch" && selectedBatchResult
@@ -1296,14 +1338,22 @@ function Dashboard({
               : "Recent Activity"
           }
           width="100%"
+          titleRight={
+            batchResults.length > 0
+              ? getScrollCountLabel(batchWindow)
+              : getScrollCountLabel(historyWindow, "end")
+          }
         >
           {batchResults.length > 0
             ? <BatchResultsTable
-                results={batchResults}
-                selectedIndex={batchResultIndex}
+                window={batchWindow}
                 contentWidth={batchPaneContentWidth}
               />
-            : <TextLineList lines={renderHistoryLines(historyEntries)} />}
+            : <TextLineList
+                window={historyWindow}
+                contentWidth={batchPaneContentWidth}
+                renderLine={(item, _index, width) => renderHistoryLine(item, width)}
+              />}
         </Pane>
       </Box>
       <Box marginTop={1} flexDirection="column">
@@ -1763,31 +1813,154 @@ function ProviderSettingsEditor({
 
 function Pane({
   title,
+  titleRight,
   width,
   children,
 }: {
   title: string;
+  titleRight?: string | null | undefined;
   width: string | number;
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
     <Box borderStyle="round" flexDirection="column" width={width} paddingX={1}>
-      <Text bold>{title}</Text>
+      <Box justifyContent="space-between">
+        <Text bold>{title}</Text>
+        {titleRight ? <Text dimColor>{titleRight}</Text> : <Text> </Text>}
+      </Box>
       {children}
     </Box>
   );
 }
 
-function TextLineList({ lines }: { lines: string[] }): React.JSX.Element {
-  return lines.length === 0 ? (
-    <Text dimColor>(empty)</Text>
-  ) : (
-    <>
-      {lines.map((line, index) => (
-        <Text key={`line-${index}`}>{line}</Text>
-      ))}
-    </>
+function TextLineList<T>({
+  window,
+  contentWidth,
+  renderLine,
+}: {
+  window: VisibleWindow<T>;
+  contentWidth: number;
+  renderLine: (item: T, index: number, width: number) => string;
+}): React.JSX.Element {
+  if (window.totalCount === 0) {
+    return (
+      <Text dimColor>(empty)</Text>
+    );
+  }
+
+  const metrics = getScrollbarMetrics(window);
+  const railWidth = metrics ? 1 : 0;
+  const textWidth = Math.max(8, contentWidth - railWidth);
+
+  return (
+    <Box width="100%">
+      <Box flexDirection="column" width={textWidth}>
+        {window.visibleItems.map(({ item, index }) => (
+          <Text key={`line-${index}`}>{renderLine(item, index, textWidth)}</Text>
+        ))}
+      </Box>
+      {metrics ? (
+        <ScrollRail metrics={metrics} />
+      ) : null}
+    </Box>
   );
+}
+
+function ScrollRail({ metrics }: { metrics: ScrollbarMetrics }): React.JSX.Element {
+  return (
+    <Box flexDirection="column" width={1} alignItems="center">
+      {Array.from({ length: metrics.trackSize }, (_, rowIndex) => {
+        const isThumb =
+          rowIndex >= metrics.thumbStart &&
+          rowIndex < metrics.thumbStart + metrics.thumbSize;
+        return (
+          <Text
+            key={`rail-${rowIndex}`}
+            color={isThumb ? "cyan" : "gray"}
+            dimColor={!isThumb}
+          >
+            {isThumb ? "█" : "│"}
+          </Text>
+        );
+      })}
+    </Box>
+  );
+}
+
+function renderFolderLine(
+  folder: EmailFolder,
+  index: number,
+  selectedIndex: number,
+  width: number,
+): string {
+  const marker = index === selectedIndex ? "›" : " ";
+  return clip(`${marker} ${folder.path} (${folder.unseen}/${folder.total})`, width);
+}
+
+function renderMessageLine(
+  message: EmailPreview,
+  index: number,
+  selectedIndex: number,
+  width: number,
+): string {
+  const marker = index === selectedIndex ? "›" : " ";
+  const senderWidth = Math.max(12, Math.floor(width * 0.38));
+  const subjectWidth = Math.max(12, width - senderWidth - 3);
+  return clip(
+    `${marker} ${clip(message.subject || "(no subject)", subjectWidth)} | ${clip(message.from, senderWidth)}`,
+    width,
+  );
+}
+
+function renderHistoryLine(entry: HistoryEntry, width: number): string {
+  return clip(
+    `${new Date(entry.timestamp).toLocaleTimeString()} ${entry.categoryId} ${entry.subject}`,
+    width,
+  );
+}
+
+export function getScrollCountLabel<T>(
+  window: VisibleWindow<T>,
+  mode: "selected" | "end" = "selected",
+): string | null {
+  if (!window.hasOverflow || window.totalCount === 0) {
+    return null;
+  }
+
+  const current =
+    mode === "selected"
+      ? window.safeSelectedIndex + 1
+      : Math.min(window.totalCount, window.endIndex + 1);
+  return `${current}/${window.totalCount}`;
+}
+
+export function getScrollbarMetrics<T>(
+  window: VisibleWindow<T>,
+): ScrollbarMetrics | null {
+  if (!window.hasOverflow || window.visibleCount <= 0) {
+    return null;
+  }
+
+  const trackSize = window.visibleCount;
+  const thumbSize = Math.max(
+    1,
+    Math.min(
+      trackSize,
+      Math.round((window.visibleCount / window.totalCount) * trackSize),
+    ),
+  );
+  const maxThumbStart = Math.max(0, trackSize - thumbSize);
+  const maxScroll = Math.max(1, window.totalCount - window.visibleCount);
+  const thumbStart =
+    maxThumbStart === 0
+      ? 0
+      : Math.round((window.startIndex / maxScroll) * maxThumbStart);
+
+  return {
+    thumbStart,
+    thumbSize,
+    trackSize,
+  };
 }
 
 function BatchClassificationPrompt({
@@ -1942,23 +2115,6 @@ function BatchReviewEditor({
   );
 }
 
-function renderFolderLines(folders: EmailFolder[], selectedIndex: number): string[] {
-  return getVisibleItems(folders, selectedIndex, 12).map(({ item, index }) => {
-    const marker = index === selectedIndex ? "›" : " ";
-    return `${marker} ${clip(item.path, 30)} (${item.unseen}/${item.total})`;
-  });
-}
-
-function renderMessageLines(
-  messages: EmailPreview[],
-  selectedIndex: number,
-): string[] {
-  return getVisibleItems(messages, selectedIndex, 12).map(({ item, index }) => {
-    const marker = index === selectedIndex ? "›" : " ";
-    return `${marker} ${clip(item.subject, 28)} | ${clip(item.from, 20)}`;
-  });
-}
-
 function MessageDetailView({
   message,
   classification,
@@ -2088,32 +2244,35 @@ function BatchResultDetailView({
 }
 
 function BatchResultsTable({
-  results,
-  selectedIndex,
+  window,
   contentWidth,
 }: {
-  results: BatchClassificationEntry[];
-  selectedIndex: number;
+  window: VisibleWindow<BatchClassificationEntry>;
   contentWidth: number;
 }): React.JSX.Element {
-  const columnWidths = getBatchTableColumnWidths(contentWidth);
-  const visibleResults = renderBatchResultLines(results, selectedIndex);
+  const metrics = getScrollbarMetrics(window);
+  const railWidth = metrics ? 1 : 0;
+  const columnWidths = getBatchTableColumnWidths(Math.max(32, contentWidth - railWidth));
+  const visibleResults = window.visibleItems;
 
   return (
-    <Box flexDirection="column">
-      <BatchResultsHeader columnWidths={columnWidths} />
-      {visibleResults.length === 0 ? (
-        <Text dimColor>(empty)</Text>
-      ) : (
-        visibleResults.map(({ item, index }) => (
-          <BatchResultRow
-            key={`${item.folder}-${item.uid}`}
-            entry={item}
-            isSelected={index === selectedIndex}
-            columnWidths={columnWidths}
-          />
-        ))
-      )}
+    <Box width="100%">
+      <Box flexDirection="column" width={contentWidth - railWidth}>
+        <BatchResultsHeader columnWidths={columnWidths} />
+        {visibleResults.length === 0 ? (
+          <Text dimColor>(empty)</Text>
+        ) : (
+          visibleResults.map(({ item, index }) => (
+            <BatchResultRow
+              key={`${item.folder}-${item.uid}`}
+              entry={item}
+              isSelected={index === window.safeSelectedIndex}
+              columnWidths={columnWidths}
+            />
+          ))
+        )}
+      </Box>
+      {metrics ? <ScrollRail metrics={metrics} /> : null}
     </Box>
   );
 }
@@ -2279,23 +2438,6 @@ function ActionValue({
       {width ? clip(value, width) : value}
     </Text>
   );
-}
-
-function renderHistoryLines(historyEntries: HistoryEntry[]): string[] {
-  if (historyEntries.length === 0) {
-    return ["No actions yet"];
-  }
-
-  return historyEntries.slice(0, 6).map((entry) => {
-    return `${new Date(entry.timestamp).toLocaleTimeString()} ${entry.categoryId} ${clip(entry.subject, 48)}`;
-  });
-}
-
-function renderBatchResultLines(
-  results: BatchClassificationEntry[],
-  selectedIndex: number,
-): Array<{ item: BatchClassificationEntry; index: number }> {
-  return getVisibleItems(results, selectedIndex, 10);
 }
 
 export function estimatePaneContentWidth(
@@ -3165,18 +3307,39 @@ export function nextFocusArea(
   }
 }
 
-export function getVisibleItems<T>(
+export function getVisibleWindow<T>(
   items: T[],
   selectedIndex: number,
   maxVisible: number,
-): Array<{ item: T; index: number }> {
+): VisibleWindow<T> {
   if (items.length === 0 || maxVisible <= 0) {
-    return [];
+    return {
+      visibleItems: [],
+      totalCount: items.length,
+      selectedIndex,
+      safeSelectedIndex: 0,
+      startIndex: 0,
+      endIndex: -1,
+      visibleCount: 0,
+      maxVisible,
+      hasOverflow: false,
+    };
   }
 
   const safeIndex = Math.max(0, Math.min(selectedIndex, items.length - 1));
   if (items.length <= maxVisible) {
-    return items.map((item, index) => ({ item, index }));
+    const visibleItems = items.map((item, index) => ({ item, index }));
+    return {
+      visibleItems,
+      totalCount: items.length,
+      selectedIndex,
+      safeSelectedIndex: safeIndex,
+      startIndex: 0,
+      endIndex: visibleItems.length - 1,
+      visibleCount: visibleItems.length,
+      maxVisible,
+      hasOverflow: false,
+    };
   }
 
   const half = Math.floor(maxVisible / 2);
@@ -3184,10 +3347,29 @@ export function getVisibleItems<T>(
     0,
     Math.min(safeIndex - half, items.length - maxVisible),
   );
-
-  return items
+  const visibleItems = items
     .slice(start, start + maxVisible)
     .map((item, offset) => ({ item, index: start + offset }));
+
+  return {
+    visibleItems,
+    totalCount: items.length,
+    selectedIndex,
+    safeSelectedIndex: safeIndex,
+    startIndex: start,
+    endIndex: start + visibleItems.length - 1,
+    visibleCount: visibleItems.length,
+    maxVisible,
+    hasOverflow: true,
+  };
+}
+
+export function getVisibleItems<T>(
+  items: T[],
+  selectedIndex: number,
+  maxVisible: number,
+): Array<{ item: T; index: number }> {
+  return getVisibleWindow(items, selectedIndex, maxVisible).visibleItems;
 }
 
 export function resolveBatchSizeInput(input: string, fallback: number): number {
